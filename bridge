@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 STATE_DIR=".bridge"
 STATE_FILE="state.env"
 LOG_FILE="log.md"
@@ -13,6 +13,7 @@ bridge - tiny tmux bridge for live terminal agents
 
 Usage:
   bridge start [--name NAME] [--agent name:command]... [--attach] [--force]
+  bridge adopt --agent name:pane --agent name:pane [--force]
   bridge send <agent> [message...]
   bridge bootstrap [agent...]
   bridge status
@@ -23,6 +24,7 @@ Usage:
 
 Examples:
   bridge start --agent codex:codex --agent claude:claude --attach
+  bridge adopt --agent codex:%27 --agent claude:%28
   bridge bootstrap
   bridge send claude $'FROM: Codex\nASK: Review this plan.'
   bridge send codex  $'FROM: Claude\nASK: Inspect auth flow.'
@@ -86,6 +88,7 @@ write_state() {
     printf 'BRIDGE_CREATED_AT=%s\n' "$(shell_quote "$(date +%Y-%m-%dT%H:%M:%S%z)")"
     printf 'BRIDGE_ROOT=%s\n' "$(shell_quote "$root")"
     printf 'BRIDGE_SESSION=%s\n' "$(shell_quote "$session")"
+    printf 'BRIDGE_MANAGED=%s\n' "$(shell_quote "${BRIDGE_MANAGED:-1}")"
     printf 'BRIDGE_EXEC=%s\n' "$(shell_quote "$BRIDGE_EXEC")"
     printf 'BRIDGE_AGENTS=%s\n' "$(shell_quote "$BRIDGE_AGENT_NAMES")"
     local name
@@ -159,6 +162,7 @@ PROTO
 
 tmux_session_exists() { tmux has-session -t "$1" >/dev/null 2>&1; }
 pane_alive() { tmux display-message -p -t "$1" '#{pane_id}' >/dev/null 2>&1; }
+pane_value() { tmux display-message -p -t "$1" "$2" 2>/dev/null; }
 
 cmd_start() {
   need_tmux
@@ -213,6 +217,7 @@ cmd_start() {
   tmux select-layout -t "$session:0" "$layout" >/dev/null 2>&1 || true
 
   BRIDGE_EXEC="$(resolve_self)"
+  BRIDGE_MANAGED=1
   write_state "$root" "$session"
   write_wrappers "$root"
   write_protocol "$root"
@@ -229,6 +234,65 @@ cmd_start() {
   echo "next: bridge bootstrap && bridge attach"
 
   [ "$attach" -eq 0 ] || tmux attach -t "$session"
+}
+
+cmd_adopt() {
+  need_tmux
+  local force=0 root="$PWD"
+  local specs=()
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --agent) shift; specs+=("${1:-}"); [ -n "${1:-}" ] || die "--agent needs value" ;;
+      --force) force=1 ;;
+      *) die "unknown adopt option: $1" ;;
+    esac
+    shift || true
+  done
+
+  [ ${#specs[@]} -ge 2 ] || die "adopt needs at least two panes. Example: bridge adopt --agent codex:%27 --agent claude:%28"
+
+  if [ -f "$root/$STATE_DIR/$STATE_FILE" ] && [ "$force" -ne 1 ]; then
+    die "$root/$STATE_DIR/$STATE_FILE already exists. Use --force to overwrite the mapping."
+  fi
+
+  BRIDGE_AGENT_NAMES=""
+  local spec name pane target canonical cmd session="" pane_session
+  for spec in "${specs[@]}"; do
+    name="${spec%%:*}"
+    target="${spec#*:}"
+    [ "$name" != "$spec" ] || die "invalid agent spec '$spec' (use name:pane, e.g. codex:%27)"
+    validate_agent_name "$name"
+    [ -n "$target" ] || die "empty pane target for agent '$name'"
+    pane_alive "$target" || die "tmux pane '$target' is not alive"
+
+    canonical="$(pane_value "$target" '#{pane_id}')"
+    cmd="$(pane_value "$target" '#{pane_current_command}')"
+    pane_session="$(pane_value "$target" '#{session_name}')"
+    [ -n "$session" ] || session="$pane_session"
+
+    eval "PANE_$name=\$canonical"
+    eval "CMD_$name=\$cmd"
+    BRIDGE_AGENT_NAMES="${BRIDGE_AGENT_NAMES:+$BRIDGE_AGENT_NAMES }$name"
+  done
+
+  BRIDGE_EXEC="$(resolve_self)"
+  BRIDGE_MANAGED=0
+  write_state "$root" "$session"
+  write_wrappers "$root"
+  write_protocol "$root"
+
+  echo "adopted existing tmux panes into bridge mapping"
+  echo "session: $session (not managed by bridge)"
+  for name in $BRIDGE_AGENT_NAMES; do
+    local pane_var="PANE_$name" cmd_var="CMD_$name"
+    printf '  %-12s %-6s %s\n' "$name" "${!pane_var}" "${!cmd_var}"
+  done
+  echo
+  echo "state:    $root/$STATE_DIR/$STATE_FILE"
+  echo "protocol: $root/$STATE_DIR/$PROTOCOL_FILE"
+  echo
+  echo "next: bridge bootstrap"
 }
 
 cmd_send() {
@@ -310,6 +374,7 @@ cmd_status() {
   load_state
   echo "session: $BRIDGE_SESSION"
   echo "root:    $BRIDGE_ROOT"
+  if [ "${BRIDGE_MANAGED:-1}" = "1" ]; then echo "mode:    managed"; else echo "mode:    adopted (bridge stop will not kill tmux session)"; fi
   echo
   local name pane_var cmd_var pane cmd current alive
   for name in $BRIDGE_AGENTS; do
@@ -336,12 +401,23 @@ cmd_attach() {
 
 cmd_stop() {
   need_tmux
-  local keep=0
-  if [ "${1:-}" = "--keep-state" ]; then keep=1; fi
+  local keep=0 kill=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --keep-state) keep=1 ;;
+      --kill-session) kill=1 ;;
+      *) die "unknown stop option: $1" ;;
+    esac
+    shift || true
+  done
   load_state
-  tmux kill-session -t "$BRIDGE_SESSION" >/dev/null 2>&1 || true
+  if [ "${BRIDGE_MANAGED:-1}" = "1" ] || [ "$kill" -eq 1 ]; then
+    tmux kill-session -t "$BRIDGE_SESSION" >/dev/null 2>&1 || true
+    echo "stopped '$BRIDGE_SESSION'"
+  else
+    echo "removed bridge mapping for adopted session '$BRIDGE_SESSION' (tmux session left running)"
+  fi
   [ "$keep" -eq 1 ] || rm -f "$BRIDGE_ROOT/$STATE_DIR/$STATE_FILE"
-  echo "stopped '$BRIDGE_SESSION'"
 }
 
 cmd_doctor() {
@@ -350,6 +426,7 @@ cmd_doctor() {
   if [ -f "$(find_bridge_root 2>/dev/null || true)/$STATE_DIR/$STATE_FILE" ]; then
     load_state
     echo "✓ bridge state ($BRIDGE_ROOT/$STATE_DIR/$STATE_FILE)"
+    if [ "${BRIDGE_MANAGED:-1}" = "1" ]; then echo "✓ mode managed"; else echo "✓ mode adopted"; fi
     if tmux_session_exists "$BRIDGE_SESSION"; then echo "✓ tmux session $BRIDGE_SESSION"; else echo "✗ tmux session $BRIDGE_SESSION missing"; ok=0; fi
     local name pane_var pane
     for name in $BRIDGE_AGENTS; do
@@ -373,6 +450,7 @@ case "${1:-help}" in
   help|-h|--help) usage ;;
   version|-v|--version) echo "$VERSION" ;;
   start) shift; cmd_start "$@" ;;
+  adopt) shift; cmd_adopt "$@" ;;
   send) shift; cmd_send "$@" ;;
   bootstrap) shift; cmd_bootstrap "$@" ;;
   status) shift; cmd_status "$@" ;;

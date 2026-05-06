@@ -52,11 +52,24 @@ project-b/.bridge/state.env -> tmux session bridge-project-b
 
 ## Use
 
+Start fresh sessions:
+
 ```bash
 cd /path/to/project
 bridge start --agent codex:codex --agent claude:claude --attach
 bridge bootstrap
 ```
+
+Adopt existing sessions that are already in tmux panes:
+
+```bash
+cd /path/to/project
+tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{pane_id} #{pane_current_command} #{pane_current_path}'
+bridge adopt --agent codex:%27 --agent claude:%28
+bridge bootstrap
+```
+
+`bridge adopt` creates the project mapping, but does not own the tmux session. So `bridge stop` removes the mapping but leaves your existing tmux session running. Use `bridge stop --kill-session` only if you really want to kill that tmux session.
 
 Send manually:
 
@@ -77,8 +90,14 @@ Attach later:
 bridge attach
 ```
 
-Stop:
+Stop mapping/session:
 
 ```bash
 bridge stop
+```
+
+For adopted panes, this only removes `.bridge/state.env` and does not kill tmux. To force kill:
+
+```bash
+bridge stop --kill-session
 ```
