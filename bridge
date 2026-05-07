@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.3.0"
+VERSION="0.4.0"
 STATE_DIR=".bridge"
 STATE_FILE="state.env"
 LOG_FILE="log.md"
 PROTOCOL_FILE="AGENT_PROTOCOL.md"
+GLOBAL_CONFIG_DIR="$HOME/.bridge"
+GLOBAL_CONFIG_FILE="$GLOBAL_CONFIG_DIR/config.toml"
 
 usage() {
   cat <<'HELP'
@@ -27,8 +29,10 @@ Usage:
   bridge stop [agent] [--keep-state] [--kill-session]
   bridge doctor
   bridge protocol
+  bridge config init|show|path|set <kind>.<field> <value>
 
 Examples:
+  bridge config init
   bridge master here --name lead --kind claude
   bridge spawn worker_a --kind codex --role worker --cwd ~/project-a --cmd "zsh -lic 'cx'"
   bridge broadcast --role worker "Investigate drift. Report only. No edits."
@@ -236,6 +240,139 @@ NEXT:
 ```
 PROTO
   } > "$root/$STATE_DIR/$PROTOCOL_FILE"
+}
+
+
+config_default_content() {
+  cat <<'CONFIG'
+# bridge global config
+# Commands are run via tmux. Use zsh -lic so aliases/functions like c and cx load.
+
+[kind.codex]
+cmd = "zsh -lic 'cx'"
+resume = "zsh -lic 'cx resume {id}'"
+
+[kind.claude]
+cmd = "zsh -lic 'c'"
+resume = "zsh -lic 'c --resume {id}'"
+
+[kind.shell]
+cmd = "zsh -lic '$SHELL'"
+resume = ""
+CONFIG
+}
+
+ensure_global_config() {
+  if [ ! -f "$GLOBAL_CONFIG_FILE" ]; then
+    mkdir -p "$GLOBAL_CONFIG_DIR"
+    config_default_content > "$GLOBAL_CONFIG_FILE"
+  fi
+}
+
+config_path() { printf '%s\n' "$GLOBAL_CONFIG_FILE"; }
+
+config_get() {
+  local key="$1"
+  ensure_global_config
+  awk -v want="$key" '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    /^\s*#/ || /^\s*$/ { next }
+    /^\s*\[/ {
+      section=$0
+      gsub(/^\s*\[/, "", section); gsub(/\]\s*$/, "", section)
+      next
+    }
+    index($0, "=") > 0 {
+      k=trim(substr($0, 1, index($0, "=") - 1))
+      v=trim(substr($0, index($0, "=") + 1))
+      full=section "." k
+      if (full == want) {
+        if (v ~ /^".*"$/) { sub(/^"/, "", v); sub(/"$/, "", v) }
+        gsub(/\\"/, "\"", v)
+        print v
+        found=1
+        exit
+      }
+    }
+    END { if (!found) exit 1 }
+  ' "$GLOBAL_CONFIG_FILE"
+}
+
+config_set() {
+  local key="$1" value="$2"
+  ensure_global_config
+  case "$key" in
+    kind.*.*) ;;
+    *) die "config key must look like kind.<kind>.<field>" ;;
+  esac
+  local section="${key%.*}" field="${key##*.}" tmp escaped
+  tmp="$(mktemp)"
+  escaped="${value//\\/\\\\}"; escaped="${escaped//\"/\\\"}"
+  awk -v section="$section" -v field="$field" -v value="$escaped" '
+    BEGIN { in_section=0; done=0; seen_section=0 }
+    /^\s*\[/ {
+      if (in_section && !done) { print field " = \"" value "\""; done=1 }
+      current=$0; gsub(/^\s*\[/, "", current); gsub(/\]\s*$/, "", current)
+      in_section=(current==section)
+      if (in_section) seen_section=1
+      print
+      next
+    }
+    in_section && $0 ~ "^[ \t]*" field "[ \t]*=" {
+      print field " = \"" value "\""; done=1; next
+    }
+    { print }
+    END {
+      if (!seen_section) { print ""; print "[" section "]"; print field " = \"" value "\"" }
+      else if (in_section && !done) { print field " = \"" value "\"" }
+    }
+  ' "$GLOBAL_CONFIG_FILE" > "$tmp"
+  mv "$tmp" "$GLOBAL_CONFIG_FILE"
+}
+
+kind_cmd() {
+  local kind="$1" resume_id="${2:-}"
+  local template key
+  if [ -n "$resume_id" ]; then key="kind.$kind.resume"; else key="kind.$kind.cmd"; fi
+  template="$(config_get "$key" 2>/dev/null || true)"
+  if [ -z "$template" ] && [ -n "$resume_id" ]; then template="$(config_get "kind.$kind.cmd" 2>/dev/null || true)"; fi
+  [ -n "$template" ] || return 1
+  template="${template//\{id\}/$resume_id}"
+  printf '%s\n' "$template"
+}
+
+cmd_config() {
+  local sub="${1:-show}"; shift || true
+  case "$sub" in
+    init)
+      mkdir -p "$GLOBAL_CONFIG_DIR"
+      if [ -f "$GLOBAL_CONFIG_FILE" ] && [ "${1:-}" != "--force" ]; then
+        echo "$GLOBAL_CONFIG_FILE already exists"
+        echo "use: bridge config init --force"
+      else
+        config_default_content > "$GLOBAL_CONFIG_FILE"
+        echo "wrote $GLOBAL_CONFIG_FILE"
+      fi
+      ;;
+    show)
+      ensure_global_config
+      cat "$GLOBAL_CONFIG_FILE"
+      ;;
+    path)
+      echo "$GLOBAL_CONFIG_FILE"
+      ;;
+    set)
+      local key="${1:-}" value="${2:-}"
+      [ -n "$key" ] && [ -n "$value" ] || die "usage: bridge config set <kind>.<field> <value>"
+      case "$key" in kind.*) config_set "$key" "$value" ;; *) config_set "kind.$key" "$value" ;; esac
+      echo "updated $GLOBAL_CONFIG_FILE"
+      ;;
+    get)
+      local key="${1:-}"; [ -n "$key" ] || die "usage: bridge config get <kind>.<field>"
+      case "$key" in kind.*) config_get "$key" ;; *) config_get "kind.$key" ;; esac
+      ;;
+    *) die "usage: bridge config init|show|path|set|get" ;;
+  esac
 }
 
 tmux_session_exists() { tmux has-session -t "$1" >/dev/null 2>&1; }
@@ -641,5 +778,6 @@ case "${1:-help}" in
   stop) shift; cmd_stop "$@" ;;
   doctor) shift; cmd_doctor "$@" ;;
   protocol) shift; cmd_protocol "$@" ;;
+  config) shift; cmd_config "$@" ;;
   *) die "unknown command '$1'. Run bridge --help." ;;
 esac
