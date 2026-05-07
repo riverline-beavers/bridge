@@ -362,8 +362,8 @@ cmd_config() {
       echo "$GLOBAL_CONFIG_FILE"
       ;;
     set)
-      local key="${1:-}" value="${2:-}"
-      [ -n "$key" ] && [ -n "$value" ] || die "usage: bridge config set <kind>.<field> <value>"
+      local key="${1:-}" value="${2-}"
+      [ $# -ge 2 ] && [ -n "$key" ] || die "usage: bridge config set <kind>.<field> <value>"
       case "$key" in kind.*) config_set "$key" "$value" ;; *) config_set "kind.$key" "$value" ;; esac
       echo "updated $GLOBAL_CONFIG_FILE"
       ;;
