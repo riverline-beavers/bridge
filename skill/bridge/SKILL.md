@@ -1,8 +1,8 @@
 ---
 name: bridge
-description: Use when the user wants to coordinate multiple live terminal agents with the global bridge CLI: spawn Codex/Claude/shell workers from a master session, delegate tasks, broadcast instructions, collect reports, capture worker transcripts, or manage a tmux-based agent room. This skill is interoperable across Codex and Claude and requires the current master session to be running inside tmux.
+description: "Use when the user wants to coordinate multiple live terminal agents with the global bridge CLI: spawn Codex/Claude/shell workers from a master session, delegate tasks, broadcast instructions, collect reports, capture worker transcripts, or manage a tmux-based agent room. This skill is interoperable across Codex and Claude and requires the current master session to be running inside tmux."
 metadata:
-  short-description: Orchestrate tmux-based agent rooms with bridge
+  short-description: "Orchestrate tmux-based agent rooms with bridge"
 ---
 
 # Bridge Skill
