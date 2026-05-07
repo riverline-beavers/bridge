@@ -1,13 +1,13 @@
 # bridge
 
-Tiny tmux bridge for live terminal agents.
+Tiny tmux command center for live terminal agents.
 
-No SDKs. No APIs. No npm package. Just a global `bridge` shell command + per-project `.bridge/` state.
+No SDKs. No APIs. No daemon. Just a global `bridge` shell command + per-project `.bridge/` state.
 
-## Install
+## Install globally
 
 ```bash
-./setup.sh
+./setup.sh --force
 ```
 
 This installs:
@@ -24,79 +24,160 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Project mapping model
 
-`bridge` is installed globally, but each project owns its own bridge state:
+`bridge` is global, but each project owns its own state:
 
 ```txt
 your-project/
   .bridge/
-    state.env              # tmux session + pane mapping
-    AGENT_PROTOCOL.md      # instructions injected by bootstrap
+    state.env              # tmux session/window/pane + agent metadata
+    AGENT_PROTOCOL.md      # coordination protocol injected by bootstrap
     log.md                 # sent message log
-    to-codex               # convenience wrapper generated on start
-    to-claude              # convenience wrapper generated on start
+    to-<agent>             # convenience wrappers generated from state
 ```
 
-Mapping is cwd-based:
+Commands walk upward from `$PWD` until they find `.bridge/state.env`, so multiple projects can run independent rooms.
 
-1. Run `bridge start` inside a project.
-2. Bridge creates `./.bridge/state.env` in that project.
-3. Later, `bridge send/status/attach/bootstrap/stop` walk upward from `$PWD` until they find `.bridge/state.env`.
-4. That file tells bridge which tmux session and panes belong to that project.
+## Core model
 
-So multiple projects can run separate bridges at once:
+Every pane is just an agent with metadata:
 
 ```txt
-project-a/.bridge/state.env -> tmux session bridge-project-a
-project-b/.bridge/state.env -> tmux session bridge-project-b
+name + role + kind + pane + cwd + cmd + groups
 ```
 
-## Use
+Examples:
 
-Start fresh sessions:
+```txt
+lead       role=master  kind=claude  pane=%27
+worker1    role=worker  kind=codex   pane=%31
+reviewer   role=reviewer kind=claude pane=%32
+```
+
+`kind` is metadata only. `bridge` does not hardcode Claude/Codex behavior.
+
+## Conductor layout
+
+For orchestration, the master must run inside tmux. Bridge keeps the layout as:
+
+```txt
+┌─────────────────────┬─────────────────────┐
+│                     │ worker-1            │
+│                     ├─────────────────────┤
+│ master              │ worker-2            │
+│                     ├─────────────────────┤
+│                     │ worker-3            │
+└─────────────────────┴─────────────────────┘
+```
+
+- Master stays on the left.
+- Workers stack on the right.
+- Bridge reapplies this layout after every spawn/stop.
+
+## Recommended master workflow
+
+Start/resume your master session inside a clean tmux window/session.
+
+Claude master example:
 
 ```bash
 cd /path/to/project
-bridge start --agent codex:codex --agent claude:claude --attach
+tmux new -s bridge-master
+c --resume <CLAUDE_SESSION_ID>
+```
+
+Codex master example:
+
+```bash
+cd /path/to/project
+tmux new -s bridge-master
+cx resume <CODEX_SESSION_ID>
+```
+
+From inside the master agent/session, register the current pane:
+
+```bash
+bridge master here --name lead --kind claude
+```
+
+or:
+
+```bash
+bridge master here --name lead --kind codex
+```
+
+Then spawn workers:
+
+```bash
+bridge spawn worker_a \
+  --kind codex \
+  --role worker \
+  --cwd /path/to/project-a \
+  --cmd "zsh -lic 'cx'"
+
+bridge spawn reviewer \
+  --kind claude \
+  --role reviewer \
+  --cwd /path/to/project-b \
+  --cmd "zsh -lic 'c'"
+```
+
+Bootstrap everyone:
+
+```bash
 bridge bootstrap
 ```
 
-Adopt existing sessions that are already in tmux panes:
+Broadcast a task:
 
 ```bash
-cd /path/to/project
+bridge broadcast --role worker "Investigate staging/main drift. Report only. No edits."
+```
+
+Ask workers to report back to master:
+
+```bash
+bridge collect --from role:worker --to lead
+```
+
+## Existing two-pane workflow
+
+If sessions are already running in tmux panes:
+
+```bash
 tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{pane_id} #{pane_current_command} #{pane_current_path}'
 bridge adopt --agent codex:%27 --agent claude:%28
 bridge bootstrap
 ```
 
-`bridge adopt` creates the project mapping, but does not own the tmux session. So `bridge stop` removes the mapping but leaves your existing tmux session running. Use `bridge stop --kill-session` only if you really want to kill that tmux session.
-
-Send manually:
-
-```bash
-bridge send claude $'FROM: Codex\nASK: Review this plan.'
-bridge send codex  $'FROM: Claude\nASK: Inspect auth flow.'
-```
-
-Status:
+## Useful commands
 
 ```bash
 bridge status
+bridge room status
+bridge capture worker1 --last 300
+bridge send worker1 "Task update..."
+bridge broadcast --kind codex "Codex-only instruction..."
+bridge stop worker1
+bridge layout apply
+bridge attach
+bridge doctor
 ```
 
-Attach later:
+## Cleanup
+
+Stop a worker pane and remove it from state:
 
 ```bash
-bridge attach
+bridge stop worker1
 ```
 
-Stop mapping/session:
+Stop a bridge-managed session:
 
 ```bash
 bridge stop
 ```
 
-For adopted panes, this only removes `.bridge/state.env` and does not kill tmux. To force kill:
+For conductor/adopted rooms, `bridge stop` removes the mapping but leaves tmux running. To force kill the tmux session:
 
 ```bash
 bridge stop --kill-session
