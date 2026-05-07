@@ -14,6 +14,8 @@ This installs:
 
 ```txt
 ~/.local/bin/bridge
+~/.codex/skills/bridge
+~/.claude/skills/bridge
 ```
 
 If needed, add this to your shell rc:
@@ -72,6 +74,16 @@ For orchestration, the master must run inside tmux. Bridge keeps the layout as:
 - Master stays on the left.
 - Workers stack on the right.
 - Bridge reapplies this layout after every spawn/stop.
+
+## Skill UX
+
+After setup, restart Codex/Claude sessions if they do not see the new `bridge` skill. Day-to-day, ask the master agent naturally:
+
+```txt
+Use bridge. You are the master. Split this task across two Codex workers and one Claude reviewer, coordinate them, collect reports, and stop workers when done.
+```
+
+The skill should run the preflight, register the master pane, spawn workers, bootstrap, assign tasks, collect reports, and summarize back to you.
 
 ## Recommended master workflow
 

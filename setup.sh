@@ -3,22 +3,28 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BRIDGE_SRC="$SCRIPT_DIR/bridge"
+SKILL_SRC="$SCRIPT_DIR/skill/bridge"
 INSTALL_DIR="$HOME/.local/bin"
 INSTALL_PATH="$INSTALL_DIR/bridge"
+CODEX_SKILL_DIR="$HOME/.codex/skills/bridge"
+CLAUDE_SKILL_DIR="$HOME/.claude/skills/bridge"
 
 usage() {
   cat <<'HELP'
 bridge setup
 
-Installs bridge globally to ~/.local/bin/bridge.
+Installs globally:
+  - bridge CLI to ~/.local/bin/bridge
+  - bridge skill to ~/.codex/skills/bridge
+  - bridge skill to ~/.claude/skills/bridge
 
 Usage:
   ./setup.sh
   ./setup.sh --force
 
 After install:
-  bridge start --attach
-  bridge bootstrap
+  bridge doctor
+  # restart Codex/Claude sessions to pick up the skill if needed
 HELP
 }
 
@@ -31,23 +37,32 @@ case "${1:-}" in
 esac
 
 [ -f "$BRIDGE_SRC" ] || { echo "missing bridge executable: $BRIDGE_SRC" >&2; exit 1; }
+[ -f "$SKILL_SRC/SKILL.md" ] || { echo "missing bridge skill: $SKILL_SRC/SKILL.md" >&2; exit 1; }
 mkdir -p "$INSTALL_DIR"
 
 if [ -e "$INSTALL_PATH" ] && [ "$force" -ne 1 ]; then
   echo "bridge already exists at $INSTALL_PATH"
-  echo "rerun with --force to overwrite"
+  echo "rerun with --force to overwrite CLI and global skills"
   exit 1
 fi
 
 cp "$BRIDGE_SRC" "$INSTALL_PATH"
 chmod +x "$INSTALL_PATH"
+echo "installed bridge CLI: $INSTALL_PATH"
 
-echo "installed bridge globally: $INSTALL_PATH"
+install_skill() {
+  local dest="$1"
+  rm -rf "$dest"
+  mkdir -p "$(dirname "$dest")"
+  cp -R "$SKILL_SRC" "$dest"
+  echo "installed bridge skill: $dest"
+}
+
+install_skill "$CODEX_SKILL_DIR"
+install_skill "$CLAUDE_SKILL_DIR"
 
 case ":$PATH:" in
-  *":$INSTALL_DIR:"*)
-    echo "bridge is on PATH"
-    ;;
+  *":$INSTALL_DIR:"*) echo "bridge is on PATH" ;;
   *)
     echo
     echo "Add this to your shell rc if bridge is not found:"
@@ -58,4 +73,5 @@ esac
 echo
 echo "Try:"
 echo "  bridge doctor"
-echo "  bridge start --attach"
+echo
+echo "Note: restart Codex/Claude sessions if they do not see the newly installed bridge skill."
