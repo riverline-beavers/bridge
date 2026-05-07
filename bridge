@@ -17,7 +17,7 @@ Usage:
   bridge start [--name NAME] [--agent name:command]... [--attach] [--force]
   bridge adopt --agent name:pane --agent name:pane [--force]
   bridge master here --name NAME --kind codex|claude|shell [--force]
-  bridge spawn <name> --kind codex|claude|shell --role worker|reviewer --cwd DIR --cmd CMD [--group GROUP]
+  bridge spawn <name> --kind codex|claude|shell [--resume ID] [--role worker|reviewer] [--cwd DIR] [--cmd CMD] [--group GROUP]
   bridge send <agent> [message...]
   bridge broadcast [--role ROLE | --kind KIND | --group GROUP | --all] [message...]
   bridge collect [--from role:worker] [--to MASTER]
@@ -34,7 +34,7 @@ Usage:
 Examples:
   bridge config init
   bridge master here --name lead --kind claude
-  bridge spawn worker_a --kind codex --role worker --cwd ~/project-a --cmd "zsh -lic 'cx'"
+  bridge spawn worker_a --kind codex --role worker --cwd ~/project-a
   bridge broadcast --role worker "Investigate drift. Report only. No edits."
   bridge collect --from role:worker --to lead
 
@@ -545,24 +545,29 @@ cmd_master() {
 
 cmd_spawn() {
   need_tmux; load_state
-  local name="${1:-}"; [ -n "$name" ] || die "usage: bridge spawn <name> --kind KIND --role ROLE --cwd DIR --cmd CMD"
+  local name="${1:-}"; [ -n "$name" ] || die "usage: bridge spawn <name> --kind KIND [--resume ID] [--role ROLE] [--cwd DIR] [--cmd CMD]"
   shift || true; validate_agent_name "$name"
   agent_exists "$name" && die "agent '$name' already exists"
   [ -n "${BRIDGE_MASTER:-}" ] || die "no master registered. Run bridge master here first."
-  local kind="shell" role="worker" cwd="$BRIDGE_ROOT" cmd="" groups="" attach=0
+  local kind="" role="worker" cwd="$BRIDGE_ROOT" cmd="" groups="" attach=0 resume_id=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --kind) shift; kind="${1:-}"; [ -n "$kind" ] || die "--kind needs value" ;;
       --role) shift; role="${1:-worker}" ;;
       --cwd) shift; cwd="${1:-}"; [ -n "$cwd" ] || die "--cwd needs value" ;;
       --cmd) shift; cmd="${1:-}"; [ -n "$cmd" ] || die "--cmd needs value" ;;
+      --resume) shift; resume_id="${1:-}"; [ -n "$resume_id" ] || die "--resume needs value" ;;
       --group) shift; groups="${groups:+$groups,}${1:-}" ;;
       --attach) attach=1 ;;
       *) die "unknown spawn option: $1" ;;
     esac
     shift || true
   done
-  [ -n "$cmd" ] || die "spawn requires --cmd"
+  [ -n "$kind" ] || die "spawn requires --kind"
+  if [ -z "$cmd" ]; then
+    cmd="$(kind_cmd "$kind" "$resume_id" 2>/dev/null || true)"
+  fi
+  [ -n "$cmd" ] || die "no command configured for kind '$kind'. Set it with: bridge config set $kind.cmd zsh-command"
   mkdir -p "$cwd" 2>/dev/null || true
   [ -d "$cwd" ] || die "cwd does not exist: $cwd"
   [ -n "$groups" ] || groups="${role}s,$kind"
@@ -573,6 +578,7 @@ cmd_spawn() {
   set_agent "$name" "$pane" "$cmd" "$role" "$kind" "$cwd" "$groups"
   write_state "$BRIDGE_ROOT" "$BRIDGE_SESSION"; write_wrappers "$BRIDGE_ROOT"; write_protocol "$BRIDGE_ROOT"; apply_conductor_layout
   echo "spawned $role '$name' ($kind) at $pane"
+  echo "cmd: $cmd"
   [ "$attach" -eq 0 ] || tmux select-pane -t "$pane"
 }
 
