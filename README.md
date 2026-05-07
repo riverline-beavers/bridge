@@ -14,6 +14,7 @@ This installs:
 
 ```txt
 ~/.local/bin/bridge
+~/.bridge/config.toml
 ~/.codex/skills/bridge
 ~/.claude/skills/bridge
 ```
@@ -22,6 +23,42 @@ If needed, add this to your shell rc:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
+```
+
+## Global config
+
+Bridge stores worker command presets in:
+
+```txt
+~/.bridge/config.toml
+```
+
+Defaults:
+
+```toml
+[kind.codex]
+cmd = "zsh -lic 'cx'"
+resume = "zsh -lic 'cx resume {id}'"
+
+[kind.claude]
+cmd = "zsh -lic 'c'"
+resume = "zsh -lic 'c --resume {id}'"
+```
+
+So agents/skills can spawn workers without passing explicit shell commands:
+
+```bash
+bridge spawn codex_a --kind codex --cwd /repo
+bridge spawn claude_a --kind claude --cwd /repo
+bridge spawn codex_old --kind codex --resume <SESSION_ID> --cwd /repo
+```
+
+Manage config:
+
+```bash
+bridge config show
+bridge config set codex.cmd "zsh -lic 'cx'"
+bridge config set claude.cmd "zsh -lic 'c'"
 ```
 
 ## Project mapping model
@@ -123,14 +160,12 @@ Then spawn workers:
 bridge spawn worker_a \
   --kind codex \
   --role worker \
-  --cwd /path/to/project-a \
-  --cmd "zsh -lic 'cx'"
+  --cwd /path/to/project-a
 
 bridge spawn reviewer \
   --kind claude \
   --role reviewer \
-  --cwd /path/to/project-b \
-  --cmd "zsh -lic 'c'"
+  --cwd /path/to/project-b
 ```
 
 Bootstrap everyone:

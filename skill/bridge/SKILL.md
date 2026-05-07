@@ -18,6 +18,7 @@ command -v bridge && test -n "${TMUX:-}" && tmux display-message -p '#{pane_id}'
 ```
 
 - If `bridge` is missing: tell the operator to install `bridge setup`.
+- If worker command presets may be wrong, inspect `bridge config show`. Defaults should use the operator aliases: codex -> `zsh -lic 'cx'`, claude -> `zsh -lic 'c'`.
 - If not inside tmux: stop. Tell the operator to resume this master session inside tmux, then ask again.
 - If the current tmux window has more than one pane, prefer asking the operator to move/resume the master in a clean tmux window before spawning workers. Use `bridge master here --force` only if the operator accepts layout churn.
 
@@ -39,18 +40,18 @@ The master may be Codex or Claude. Do not hardcode Claude as the coordinator.
 
 ## Worker spawning
 
-Use role/kind metadata, stable names, and the operator's aliases through zsh login/interactive shell:
+Use role/kind metadata and stable names. Do not pass explicit `--cmd` unless the user asks for a custom launch command. Bridge reads defaults from global `~/.bridge/config.toml`.
 
 ```bash
-bridge spawn <name> --kind codex --role worker --cwd <repo> --cmd "zsh -lic 'cx'"
-bridge spawn <name> --kind claude --role worker --cwd <repo> --cmd "zsh -lic 'c'"
+bridge spawn <name> --kind codex --role worker --cwd <repo>
+bridge spawn <name> --kind claude --role worker --cwd <repo>
 ```
 
-For resumed sessions, use the provided session ids:
+For resumed sessions, use the provided session ids and let bridge infer the resume command from config:
 
 ```bash
-bridge spawn <name> --kind codex --role worker --cwd <repo> --cmd "zsh -lic 'cx resume <id>'"
-bridge spawn <name> --kind claude --role worker --cwd <repo> --cmd "zsh -lic 'c --resume <id>'"
+bridge spawn <name> --kind codex --role worker --cwd <repo> --resume <id>
+bridge spawn <name> --kind claude --role worker --cwd <repo> --resume <id>
 ```
 
 After spawning or registering agents, run:
@@ -62,7 +63,7 @@ bridge bootstrap
 ## Coordination loop
 
 1. Draft a concise plan locally before spawning too many agents.
-2. Spawn only the workers needed for the next round.
+2. Spawn only the workers needed for the next round using `--kind` and `--cwd`; omit `--cmd` for normal Codex/Claude workers.
 3. Assign each worker a bounded task with constraints.
 4. Default to read-only investigation unless the operator explicitly authorizes edits/cherry-picks/destructive commands.
 5. Use `bridge collect --from role:worker --to lead` to request structured reports.

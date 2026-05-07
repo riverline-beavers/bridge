@@ -15,6 +15,7 @@ bridge setup
 
 Installs globally:
   - bridge CLI to ~/.local/bin/bridge
+  - bridge config to ~/.bridge/config.toml
   - bridge skill to ~/.codex/skills/bridge
   - bridge skill to ~/.claude/skills/bridge
 
@@ -49,6 +50,8 @@ fi
 cp "$BRIDGE_SRC" "$INSTALL_PATH"
 chmod +x "$INSTALL_PATH"
 echo "installed bridge CLI: $INSTALL_PATH"
+"$INSTALL_PATH" config init --force >/dev/null
+echo "installed bridge config: $HOME/.bridge/config.toml"
 
 install_skill() {
   local dest="$1"
