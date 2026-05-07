@@ -519,7 +519,9 @@ cmd_broadcast() {
     esac
     shift || true
   done
-  if [ ${#targets[@]} -eq 0 ]; then mapfile -t targets < <(resolve_selector "$selector" || true); fi
+  if [ ${#targets[@]} -eq 0 ]; then
+    while IFS= read -r target; do targets+=("$target"); done < <(resolve_selector "$selector" || true)
+  fi
   [ ${#targets[@]} -gt 0 ] || die "no agents matched selector '$selector'"
   if [ $# -gt 0 ]; then message="$*"; else message="$(cat)"; fi
   [ -n "${message//[[:space:]]/}" ] || die "empty message"
@@ -541,7 +543,7 @@ cmd_collect() {
   done
   [ -n "$to" ] || die "collect needs --to or a registered master"
   agent_exists "$to" || die "collect target '$to' is not a known agent"
-  mapfile -t targets < <(resolve_selector "$selector" || true)
+  while IFS= read -r target; do targets+=("$target"); done < <(resolve_selector "$selector" || true)
   [ ${#targets[@]} -gt 0 ] || die "no agents matched selector '$selector'"
   for target in "${targets[@]}"; do
     [ "$target" = "$to" ] && continue
