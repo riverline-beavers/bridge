@@ -2,7 +2,7 @@
 
 Tiny tmux command center for live terminal agents.
 
-No SDKs. No APIs. No daemon. Just a global `bridge` shell command + per-project `.bridge/` state.
+No SDKs. No APIs. No daemon. Just a global `bridge` shell command + tmux panes.
 
 ## Install globally
 
@@ -111,6 +111,7 @@ For orchestration, the master must run inside tmux. Bridge keeps the layout as:
 - Master stays on the left.
 - Workers stack on the right.
 - Bridge reapplies this layout after every spawn/stop.
+- Bridge also titles tmux pane borders as `name [role/kind]`, e.g. `lead [master/codex]`.
 
 ## Skill UX
 
@@ -206,6 +207,8 @@ bridge send worker1 "Task update..."
 bridge broadcast --kind codex "Codex-only instruction..."
 bridge stop worker1
 bridge layout apply
+bridge titles apply
+bridge titles off
 bridge attach
 bridge doctor
 ```

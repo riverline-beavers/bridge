@@ -60,6 +60,12 @@ After spawning or registering agents, run:
 bridge bootstrap
 ```
 
+Bridge automatically titles tmux pane borders as `name [role/kind]`. If titles disappear after manual tmux layout changes, run:
+
+```bash
+bridge titles apply
+```
+
 ## Coordination loop
 
 1. Draft a concise plan locally before spawning too many agents.

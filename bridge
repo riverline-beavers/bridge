@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 STATE_DIR=".bridge"
 STATE_FILE="state.env"
 LOG_FILE="log.md"
@@ -24,6 +24,7 @@ Usage:
   bridge capture <agent> [--last N]
   bridge bootstrap [agent...]
   bridge layout apply
+  bridge titles apply|off
   bridge status
   bridge attach
   bridge stop [agent] [--keep-state] [--kill-session]
@@ -153,6 +154,7 @@ set_agent() {
   eval "BRIDGE_CWD_$name=\$cwd"
   eval "BRIDGE_GROUPS_$name=\$groups"
   append_agent_name "$name"
+  set_pane_title "$name"
 }
 
 write_state() {
@@ -380,6 +382,47 @@ pane_alive() { tmux display-message -p -t "$1" '#{pane_id}' >/dev/null 2>&1; }
 pane_value() { tmux display-message -p -t "$1" "$2" 2>/dev/null; }
 current_tmux_pane() { tmux display-message -p '#{pane_id}' 2>/dev/null; }
 
+agent_title() {
+  local name="$1" role kind
+  role="$(agent_role "$name")"
+  kind="$(agent_kind "$name")"
+  printf '%s [%s/%s]' "$name" "$role" "$kind"
+}
+
+pane_window() { pane_value "$1" '#{window_id}'; }
+
+set_pane_title() {
+  local name="$1" pane title window
+  pane="$(agent_pane "$name")"
+  [ -n "$pane" ] || return 0
+  pane_alive "$pane" || return 0
+  title="$(agent_title "$name")"
+  tmux select-pane -t "$pane" -T "$title" >/dev/null 2>&1 || true
+  window="$(pane_window "$pane")"
+  if [ -n "$window" ]; then
+    tmux set-window-option -t "$window" pane-border-status top >/dev/null 2>&1 || true
+    tmux set-window-option -t "$window" pane-border-format ' #{pane_index}: #{pane_title} ' >/dev/null 2>&1 || true
+  fi
+}
+
+refresh_pane_titles() {
+  local name
+  for name in $BRIDGE_AGENT_NAMES; do
+    set_pane_title "$name"
+  done
+}
+
+disable_pane_titles() {
+  local window="${BRIDGE_WINDOW:-}"
+  if [ -z "$window" ] && [ -n "${BRIDGE_MASTER:-}" ]; then
+    local master_pane; master_pane="$(agent_pane "$BRIDGE_MASTER")"
+    [ -n "$master_pane" ] && window="$(pane_window "$master_pane")"
+  fi
+  [ -n "$window" ] || die "could not resolve bridge tmux window"
+  tmux set-window-option -t "$window" pane-border-status off >/dev/null 2>&1 || true
+}
+
+
 pane_count_for_window() { tmux list-panes -t "$1" -F '#{pane_id}' 2>/dev/null | wc -l | tr -d ' '; }
 
 group_contains() {
@@ -425,6 +468,7 @@ apply_conductor_layout() {
   tmux set-window-option -t "$window" main-pane-width "$main_width" >/dev/null 2>&1 || true
   tmux select-pane -t "$master_pane" >/dev/null 2>&1 || true
   tmux select-layout -t "$window" main-vertical >/dev/null 2>&1 || true
+  refresh_pane_titles
 }
 
 last_non_master_pane() {
@@ -717,6 +761,16 @@ cmd_layout() {
   esac
 }
 
+cmd_titles() {
+  need_tmux; load_state
+  local sub="${1:-apply}"; shift || true
+  case "$sub" in
+    apply|on) refresh_pane_titles; echo "applied pane titles" ;;
+    off|disable) disable_pane_titles; echo "disabled pane titles for bridge window" ;;
+    *) die "usage: bridge titles apply|off" ;;
+  esac
+}
+
 cmd_attach() { need_tmux; load_state; tmux attach -t "$BRIDGE_SESSION"; }
 
 cmd_stop_agent() {
@@ -778,6 +832,7 @@ case "${1:-help}" in
   capture) shift; cmd_capture "$@" ;;
   bootstrap) shift; cmd_bootstrap "$@" ;;
   layout) shift; cmd_layout "$@" ;;
+  titles) shift; cmd_titles "$@" ;;
   status) shift; cmd_status "$@" ;;
   room) shift; cmd_room "$@" ;;
   attach) shift; cmd_attach "$@" ;;
