@@ -30,10 +30,25 @@ Infer current master kind from the active agent when possible:
 - Claude master: `kind=claude`
 - otherwise: `kind=shell`
 
-Register the current pane:
+Prefer a named bridge session for new orchestration, especially if more than one bridge room may run in the same project. Use a short human slug from the task, like `branch-sync` or `pr-review`:
+
+```bash
+bridge session create <room-name> --project "$PWD" --use
+bridge --session <room-name> master here --name lead --kind <kind>
+```
+
+If the operator is intentionally continuing an existing legacy/project-local room, you may use:
 
 ```bash
 bridge master here --name lead --kind <kind>
+```
+
+Once you choose a named room, keep using the same prefix for every command in this orchestration:
+
+```bash
+bridge --session <room-name> status
+bridge --session <room-name> spawn ...
+bridge --session <room-name> send ...
 ```
 
 The master may be Codex or Claude. Do not hardcode Claude as the coordinator.
@@ -43,63 +58,71 @@ The master may be Codex or Claude. Do not hardcode Claude as the coordinator.
 Use role/kind metadata and stable names. Do not pass explicit `--cmd` unless the user asks for a custom launch command. Bridge reads defaults from global `~/.bridge/config.toml`.
 
 ```bash
-bridge spawn <name> --kind codex --role worker --cwd <repo>
-bridge spawn <name> --kind claude --role worker --cwd <repo>
+bridge --session <room-name> spawn <name> --kind codex --role worker --cwd <repo>
+bridge --session <room-name> spawn <name> --kind claude --role worker --cwd <repo>
 ```
 
-For resumed sessions, use the provided session ids and let bridge infer the resume command from config:
+For known existing master sessions, pass the provider session id when registering if the operator has it:
 
 ```bash
-bridge spawn <name> --kind codex --role worker --cwd <repo> --resume <id>
-bridge spawn <name> --kind claude --role worker --cwd <repo> --resume <id>
+bridge --session <room-name> master here --name lead --kind <kind> --session-id <id>
+```
+
+For resumed workers, use the provided session ids and let bridge infer the resume command from config. Bridge records `--resume <id>` as the worker provider session id:
+
+```bash
+bridge --session <room-name> spawn <name> --kind codex --role worker --cwd <repo> --resume <id>
+bridge --session <room-name> spawn <name> --kind claude --role worker --cwd <repo> --resume <id>
 ```
 
 After spawning or registering agents, run:
 
 ```bash
-bridge bootstrap
+bridge --session <room-name> bootstrap
 ```
 
 Bridge automatically titles tmux pane borders as `name [role/kind]`. If titles disappear after manual tmux layout changes, run:
 
 ```bash
-bridge titles apply
+bridge --session <room-name> titles apply
 ```
 
 ## Coordination loop
+
+For named rooms, keep `<room-name>` stable and include `--session <room-name>` on every bridge command. This prevents cross-talk when multiple bridge rooms run in parallel.
 
 1. Draft a concise plan locally before spawning too many agents.
 2. Spawn only the workers needed for the next round using `--kind` and `--cwd`; omit `--cmd` for normal Codex/Claude workers.
 3. Assign each worker a bounded task with constraints.
 4. Default to read-only investigation unless the operator explicitly authorizes edits/cherry-picks/destructive commands.
-5. Use `bridge collect --from role:worker --to lead` to request structured reports.
+5. Use `bridge --session <room-name> collect --from role:worker --to lead` to request structured reports.
 6. Synthesize reports for the operator and decide the next round.
-7. Stop workers when done: `bridge stop <agent>`.
+7. Stop workers when done: `bridge --session <room-name> stop <agent>`.
 
 ## Message patterns
 
 Task assignment:
 
 ```bash
-bridge send <agent> $'FROM: lead\nTO: <agent>\nTYPE: task\nTASK: <short-id>\nASK: <specific request>\nCONSTRAINTS: read-only unless explicitly authorized; report back with BRIDGE_REPORT.'
+bridge --session <room-name> send <agent> $'FROM: lead\nTO: <agent>\nTYPE: task\nTASK: <short-id>\nASK: <specific request>\nCONSTRAINTS: read-only unless explicitly authorized; report back with BRIDGE_REPORT.'
 ```
 
 Broadcast:
 
 ```bash
-bridge broadcast --role worker $'FROM: lead\nTYPE: broadcast\nASK: Report current status using BRIDGE_REPORT. No edits.'
+bridge --session <room-name> broadcast --role worker $'FROM: lead\nTYPE: broadcast\nASK: Report current status using BRIDGE_REPORT. No edits.'
 ```
 
 Collect:
 
 ```bash
-bridge collect --from role:worker --to lead
+bridge --session <room-name> collect --from role:worker --to lead
 ```
 
 Capture if an agent is confused or silent:
 
 ```bash
-bridge capture <agent> --last 300
+bridge --session <room-name> capture <agent> --last 300
 ```
 
 ## Safety rules

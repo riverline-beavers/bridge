@@ -22,6 +22,7 @@ Installs globally:
 Usage:
   ./setup.sh
   ./setup.sh --force
+  ./setup.sh --force --reset-config
 
 After install:
   bridge doctor
@@ -30,12 +31,16 @@ HELP
 }
 
 force=0
-case "${1:-}" in
-  "") ;;
-  --force|-f) force=1 ;;
-  --help|-h|help) usage; exit 0 ;;
-  *) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
-esac
+reset_config=0
+while [ $# -gt 0 ]; do
+  case "${1:-}" in
+    --force|-f) force=1 ;;
+    --reset-config) reset_config=1 ;;
+    --help|-h|help) usage; exit 0 ;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+  esac
+  shift
+done
 
 [ -f "$BRIDGE_SRC" ] || { echo "missing bridge executable: $BRIDGE_SRC" >&2; exit 1; }
 [ -f "$SKILL_SRC/SKILL.md" ] || { echo "missing bridge skill: $SKILL_SRC/SKILL.md" >&2; exit 1; }
@@ -50,8 +55,16 @@ fi
 cp "$BRIDGE_SRC" "$INSTALL_PATH"
 chmod +x "$INSTALL_PATH"
 echo "installed bridge CLI: $INSTALL_PATH"
-"$INSTALL_PATH" config init --force >/dev/null
-echo "installed bridge config: $HOME/.bridge/config.toml"
+if [ "$reset_config" -eq 1 ] || [ ! -f "$HOME/.bridge/config.toml" ]; then
+  if [ "$reset_config" -eq 1 ]; then
+    "$INSTALL_PATH" config init --force >/dev/null
+  else
+    "$INSTALL_PATH" config init >/dev/null
+  fi
+  echo "installed bridge config: $HOME/.bridge/config.toml"
+else
+  echo "preserved bridge config: $HOME/.bridge/config.toml"
+fi
 
 install_skill() {
   local dest="$1"

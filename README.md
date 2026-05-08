@@ -61,20 +61,31 @@ bridge config set codex.cmd "zsh -lic 'cx'"
 bridge config set claude.cmd "zsh -lic 'c'"
 ```
 
-## Project mapping model
+## Session mapping model
 
-`bridge` is global, but each project owns its own state:
+`bridge` is global. New bridge rooms should use named sessions stored outside your repos:
 
 ```txt
-your-project/
-  .bridge/
-    state.env              # tmux session/window/pane + agent metadata
-    AGENT_PROTOCOL.md      # coordination protocol injected by bootstrap
-    log.md                 # sent message log
-    to-<agent>             # convenience wrappers generated from state
+~/.bridge/sessions/<session-name>/
+  state.env              # tmux session/window/pane + agent metadata
+  session.toml           # human-readable room metadata
+  agents.toml            # human-readable agent roster
+  events.jsonl           # audit event stream
+  messages.md            # sent message log
+  AGENT_PROTOCOL.md      # coordination protocol injected by bootstrap
+  to-<agent>             # convenience wrappers generated from state
 ```
 
-Commands walk upward from `$PWD` until they find `.bridge/state.env`, so multiple projects can run independent rooms.
+This lets the same project run multiple bridge rooms in parallel without creating project-local `.bridge/` folders. Use human names like `branch-sync`, `pr-review`, or `staging-main-sync`:
+
+```bash
+bridge session create branch-sync --project /path/to/project --use
+bridge --session branch-sync master here --name lead --kind claude
+bridge --session branch-sync spawn codex_a --kind codex --cwd /path/to/project
+bridge --session branch-sync status
+```
+
+Legacy project-local `.bridge/state.env` rooms still work for backwards compatibility. If no `--session` is passed, bridge first looks for project-local legacy state, then falls back to `bridge session use <name>`.
 
 ## Core model
 
@@ -93,6 +104,8 @@ reviewer   role=reviewer kind=claude pane=%32
 ```
 
 `kind` is metadata only. `bridge` does not hardcode Claude/Codex behavior.
+
+Provider session ids are stored in `agents.toml` when known. `--resume <id>` automatically records that id; use `--session-id <id>` when adopting/registering an existing Codex/Claude session and you already know its provider id.
 
 ## Conductor layout
 
@@ -200,6 +213,9 @@ bridge bootstrap
 ## Useful commands
 
 ```bash
+bridge session create branch-sync --project /repo --use
+bridge session list
+bridge --session branch-sync status
 bridge status
 bridge room status
 bridge capture worker1 --last 300

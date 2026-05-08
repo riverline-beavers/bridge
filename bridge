@@ -5,19 +5,28 @@ VERSION="0.5.0"
 STATE_DIR=".bridge"
 STATE_FILE="state.env"
 LOG_FILE="log.md"
+MESSAGES_FILE="messages.md"
+EVENTS_FILE="events.jsonl"
+SESSION_MANIFEST_FILE="session.toml"
+AGENTS_MANIFEST_FILE="agents.toml"
 PROTOCOL_FILE="AGENT_PROTOCOL.md"
 GLOBAL_CONFIG_DIR="$HOME/.bridge"
 GLOBAL_CONFIG_FILE="$GLOBAL_CONFIG_DIR/config.toml"
+GLOBAL_SESSIONS_DIR="$GLOBAL_CONFIG_DIR/sessions"
+GLOBAL_CURRENT_FILE="$GLOBAL_CONFIG_DIR/current"
+BRIDGE_SELECTED_ROOM="${BRIDGE_ROOM:-}"
+BRIDGE_EXPLICIT_ROOM="0"
 
 usage() {
   cat <<'HELP'
 bridge - tiny tmux command center for live terminal agents
 
 Usage:
+  bridge [--session NAME] <command> ...
   bridge start [--name NAME] [--agent name:command]... [--attach] [--force]
   bridge adopt --agent name:pane --agent name:pane [--force]
-  bridge master here --name NAME --kind codex|claude|shell [--force]
-  bridge spawn <name> --kind codex|claude|shell [--resume ID] [--role worker|reviewer] [--cwd DIR] [--cmd CMD] [--group GROUP]
+  bridge master here --name NAME --kind codex|claude|shell [--session-id ID] [--force]
+  bridge spawn <name> --kind codex|claude|shell [--resume ID] [--session-id ID] [--role worker|reviewer] [--cwd DIR] [--cmd CMD] [--group GROUP]
   bridge send <agent> [message...]
   bridge broadcast [--role ROLE | --kind KIND | --group GROUP | --all] [message...]
   bridge collect [--from role:worker] [--to MASTER]
@@ -30,9 +39,12 @@ Usage:
   bridge stop [agent] [--keep-state] [--kill-session]
   bridge doctor
   bridge protocol
+  bridge session create|use|current|list|path|info
   bridge config init|show|path|set <kind>.<field> <value>
 
 Examples:
+  bridge session create branch-sync --project /path/to/projects --use
+  bridge --session branch-sync master here --name lead --kind claude
   bridge config init
   bridge master here --name lead --kind claude
   bridge spawn worker_a --kind codex --role worker --cwd ~/project-a
@@ -58,6 +70,32 @@ resolve_self() {
 
 safe_session_name() { printf '%s' "$1" | sed 's/[^A-Za-z0-9_.-]/-/g; s/^-*//; s/-*$//'; }
 
+require_room_name() {
+  local raw="$1" safe
+  safe="$(safe_session_name "$raw")"
+  [ -n "$safe" ] || die "empty bridge session name"
+  [ "$safe" = "$raw" ] || die "invalid bridge session name '$raw' (try '$safe')"
+}
+
+session_dir_for() {
+  local name="$1"
+  require_room_name "$name"
+  printf '%s/%s\n' "$GLOBAL_SESSIONS_DIR" "$name"
+}
+
+current_room_name() {
+  [ -f "$GLOBAL_CURRENT_FILE" ] || return 1
+  local name
+  name="$(tr -d '[:space:]' < "$GLOBAL_CURRENT_FILE")"
+  [ -n "$name" ] || return 1
+  printf '%s\n' "$name"
+}
+
+select_room() {
+  BRIDGE_SELECTED_ROOM="$1"
+  BRIDGE_EXPLICIT_ROOM="1"
+}
+
 validate_agent_name() {
   case "$1" in
     ''|[0-9]*|*[!A-Za-z0-9_]*) die "invalid agent name '$1' (use letters/numbers/underscore, not starting with a number)" ;;
@@ -75,6 +113,9 @@ find_bridge_root() {
 
 init_empty_state() {
   BRIDGE_ROOT="$PWD"
+  BRIDGE_STATE_MODE="legacy"
+  BRIDGE_STATE_HOME=""
+  BRIDGE_ROOM_NAME=""
   BRIDGE_SESSION=""
   BRIDGE_WINDOW=""
   BRIDGE_MANAGED="0"
@@ -85,33 +126,124 @@ init_empty_state() {
   BRIDGE_AGENT_NAMES=""
 }
 
-load_state() {
-  BRIDGE_ROOT="$(find_bridge_root)" || die "no bridge state found. Run 'bridge master here' or 'bridge start' first."
-  # shellcheck source=/dev/null
-  source "$BRIDGE_ROOT/$STATE_DIR/$STATE_FILE"
+configure_session_state() {
+  local room="$1" project="${2:-$PWD}"
+  require_room_name "$room"
+  BRIDGE_STATE_MODE="session"
+  BRIDGE_ROOM_NAME="$room"
+  BRIDGE_STATE_HOME="$(session_dir_for "$room")"
+  BRIDGE_ROOT="$project"
+}
+
+normalize_loaded_state() {
   BRIDGE_AGENT_NAMES="${BRIDGE_AGENTS:-}"
   BRIDGE_EXEC="${BRIDGE_EXEC:-$(resolve_self)}"
   BRIDGE_MASTER="${BRIDGE_MASTER:-}"
   BRIDGE_LAYOUT="${BRIDGE_LAYOUT:-even-horizontal}"
   BRIDGE_MANAGED="${BRIDGE_MANAGED:-1}"
+  BRIDGE_STATE_MODE="${BRIDGE_STATE_MODE:-legacy}"
+  BRIDGE_STATE_HOME="${BRIDGE_STATE_HOME:-}"
+  BRIDGE_ROOM_NAME="${BRIDGE_ROOM_NAME:-}"
+}
+
+load_state_file() {
+  local file="$1"
+  [ -f "$file" ] || return 1
+  # shellcheck source=/dev/null
+  source "$file"
+  normalize_loaded_state
+}
+
+load_session_state() {
+  local room="$1" dir
+  dir="$(session_dir_for "$room")"
+  load_state_file "$dir/$STATE_FILE" || die "no bridge session '$room' found. Run 'bridge session create $room --use' or 'bridge --session $room master here'."
+  BRIDGE_STATE_MODE="session"
+  BRIDGE_ROOM_NAME="$room"
+  BRIDGE_STATE_HOME="$dir"
+}
+
+load_state() {
+  if [ -n "${BRIDGE_SELECTED_ROOM:-}" ]; then
+    load_session_state "$BRIDGE_SELECTED_ROOM"
+    return 0
+  fi
+
+  local legacy_root current
+  if legacy_root="$(find_bridge_root 2>/dev/null)"; then
+    BRIDGE_ROOT="$legacy_root"
+    load_state_file "$BRIDGE_ROOT/$STATE_DIR/$STATE_FILE" || die "could not load bridge state at $BRIDGE_ROOT/$STATE_DIR/$STATE_FILE"
+    BRIDGE_STATE_MODE="${BRIDGE_STATE_MODE:-legacy}"
+    return 0
+  fi
+
+  if current="$(current_room_name 2>/dev/null)"; then
+    load_session_state "$current"
+    return 0
+  fi
+
+  die "no bridge state found. Run 'bridge master here', 'bridge session use <name>', or pass --session <name>."
 }
 
 load_state_if_exists_here() {
-  if [ -f "$PWD/$STATE_DIR/$STATE_FILE" ]; then
+  if [ -n "${BRIDGE_SELECTED_ROOM:-}" ]; then
+    local dir
+    dir="$(session_dir_for "$BRIDGE_SELECTED_ROOM")"
+    if [ -f "$dir/$STATE_FILE" ]; then
+      load_session_state "$BRIDGE_SELECTED_ROOM"
+    else
+      init_empty_state
+      configure_session_state "$BRIDGE_SELECTED_ROOM" "$PWD"
+    fi
+  elif [ -f "$PWD/$STATE_DIR/$STATE_FILE" ]; then
     BRIDGE_ROOT="$PWD"
-    # shellcheck source=/dev/null
-    source "$PWD/$STATE_DIR/$STATE_FILE"
-    BRIDGE_AGENT_NAMES="${BRIDGE_AGENTS:-}"
-    BRIDGE_EXEC="${BRIDGE_EXEC:-$(resolve_self)}"
-    BRIDGE_MASTER="${BRIDGE_MASTER:-}"
-    BRIDGE_LAYOUT="${BRIDGE_LAYOUT:-conductor}"
-    BRIDGE_MANAGED="${BRIDGE_MANAGED:-0}"
+    load_state_file "$PWD/$STATE_DIR/$STATE_FILE" || die "could not load bridge state at $PWD/$STATE_DIR/$STATE_FILE"
+    BRIDGE_STATE_MODE="${BRIDGE_STATE_MODE:-legacy}"
   else
-    init_empty_state
+    local current
+    if current="$(current_room_name 2>/dev/null)"; then
+      local dir
+      dir="$(session_dir_for "$current")"
+      if [ -f "$dir/$STATE_FILE" ]; then
+        load_session_state "$current"
+      else
+        init_empty_state
+        configure_session_state "$current" "$PWD"
+      fi
+    else
+      init_empty_state
+    fi
   fi
 }
 
 state_path_for() { printf '%s/%s/%s\n' "$1" "$STATE_DIR" "$STATE_FILE"; }
+
+bridge_state_dir() {
+  if [ "${BRIDGE_STATE_MODE:-legacy}" = "session" ]; then
+    [ -n "${BRIDGE_STATE_HOME:-}" ] || die "session state missing BRIDGE_STATE_HOME"
+    printf '%s\n' "$BRIDGE_STATE_HOME"
+  else
+    printf '%s/%s\n' "$BRIDGE_ROOT" "$STATE_DIR"
+  fi
+}
+
+bridge_state_file() { printf '%s/%s\n' "$(bridge_state_dir)" "$STATE_FILE"; }
+bridge_protocol_path() { printf '%s/%s\n' "$(bridge_state_dir)" "$PROTOCOL_FILE"; }
+bridge_message_log_path() {
+  if [ "${BRIDGE_STATE_MODE:-legacy}" = "session" ]; then
+    printf '%s/%s\n' "$(bridge_state_dir)" "$MESSAGES_FILE"
+  else
+    printf '%s/%s\n' "$(bridge_state_dir)" "$LOG_FILE"
+  fi
+}
+
+bridge_invocation() {
+  if [ "${BRIDGE_STATE_MODE:-legacy}" = "session" ] && [ -n "${BRIDGE_ROOM_NAME:-}" ]; then
+    printf '%s --session %s' "${BRIDGE_EXEC:-$(resolve_self)}" "$(shell_quote "$BRIDGE_ROOM_NAME")"
+  else
+    printf '%s' "${BRIDGE_EXEC:-$(resolve_self)}"
+  fi
+}
 
 agent_var() { printf 'BRIDGE_%s_%s' "$2" "$1"; }
 agent_prop() { local var; var="$(agent_var "$1" "$2")"; printf '%s' "${!var-}"; }
@@ -121,6 +253,40 @@ agent_role() { local v; v="$(agent_prop "$1" ROLE)"; printf '%s' "${v:-agent}"; 
 agent_kind() { local v; v="$(agent_prop "$1" KIND)"; printf '%s' "${v:-shell}"; }
 agent_cwd() { local v; v="$(agent_prop "$1" CWD)"; printf '%s' "${v:-$BRIDGE_ROOT}"; }
 agent_groups() { local v; v="$(agent_prop "$1" GROUPS)"; printf '%s' "${v:-}"; }
+agent_session_id() { local v; v="$(agent_prop "$1" SESSION_ID)"; printf '%s' "${v:-}"; }
+agent_session_source() { local v; v="$(agent_prop "$1" SESSION_SOURCE)"; printf '%s' "${v:-}"; }
+
+toml_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+
+log_event() {
+  local type="$1"; shift || true
+  local message="$*" dir
+  dir="$(bridge_state_dir 2>/dev/null || true)"
+  [ -n "$dir" ] || return 0
+  mkdir -p "$dir"
+  printf '{"ts":"%s","type":"%s","room":"%s","project":"%s","tmux_session":"%s","message":"%s"}\n' \
+    "$(date +%Y-%m-%dT%H:%M:%S%z)" \
+    "$(json_escape "$type")" \
+    "$(json_escape "${BRIDGE_ROOM_NAME:-legacy}")" \
+    "$(json_escape "${BRIDGE_ROOT:-$PWD}")" \
+    "$(json_escape "${BRIDGE_SESSION:-}")" \
+    "$(json_escape "$message")" >> "$dir/$EVENTS_FILE"
+}
 
 agent_exists() {
   local candidate
@@ -145,7 +311,7 @@ remove_agent_name() {
 }
 
 set_agent() {
-  local name="$1" pane="$2" cmd="$3" role="$4" kind="$5" cwd="$6" groups="$7"
+  local name="$1" pane="$2" cmd="$3" role="$4" kind="$5" cwd="$6" groups="$7" session_id="${8:-}" session_source="${9:-}"
   validate_agent_name "$name"
   eval "BRIDGE_PANE_$name=\$pane"
   eval "BRIDGE_CMD_$name=\$cmd"
@@ -153,17 +319,25 @@ set_agent() {
   eval "BRIDGE_KIND_$name=\$kind"
   eval "BRIDGE_CWD_$name=\$cwd"
   eval "BRIDGE_GROUPS_$name=\$groups"
+  eval "BRIDGE_SESSION_ID_$name=\$session_id"
+  eval "BRIDGE_SESSION_SOURCE_$name=\$session_source"
   append_agent_name "$name"
   set_pane_title "$name"
 }
 
 write_state() {
   local root="$1" session="$2"
-  mkdir -p "$root/$STATE_DIR"
+  local dir
+  BRIDGE_ROOT="$root"
+  dir="$(bridge_state_dir)"
+  mkdir -p "$dir"
   BRIDGE_AGENTS="$BRIDGE_AGENT_NAMES"
   {
     printf 'BRIDGE_VERSION=%s\n' "$(shell_quote "$VERSION")"
     printf 'BRIDGE_CREATED_AT=%s\n' "$(shell_quote "$(date +%Y-%m-%dT%H:%M:%S%z)")"
+    printf 'BRIDGE_STATE_MODE=%s\n' "$(shell_quote "${BRIDGE_STATE_MODE:-legacy}")"
+    printf 'BRIDGE_STATE_HOME=%s\n' "$(shell_quote "${BRIDGE_STATE_HOME:-}")"
+    printf 'BRIDGE_ROOM_NAME=%s\n' "$(shell_quote "${BRIDGE_ROOM_NAME:-}")"
     printf 'BRIDGE_ROOT=%s\n' "$(shell_quote "$root")"
     printf 'BRIDGE_SESSION=%s\n' "$(shell_quote "$session")"
     printf 'BRIDGE_WINDOW=%s\n' "$(shell_quote "${BRIDGE_WINDOW:-}")"
@@ -180,47 +354,67 @@ write_state() {
       printf 'BRIDGE_KIND_%s=%s\n' "$name" "$(shell_quote "$(agent_kind "$name")")"
       printf 'BRIDGE_CWD_%s=%s\n' "$name" "$(shell_quote "$(agent_cwd "$name")")"
       printf 'BRIDGE_GROUPS_%s=%s\n' "$name" "$(shell_quote "$(agent_groups "$name")")"
+      printf 'BRIDGE_SESSION_ID_%s=%s\n' "$name" "$(shell_quote "$(agent_session_id "$name")")"
+      printf 'BRIDGE_SESSION_SOURCE_%s=%s\n' "$name" "$(shell_quote "$(agent_session_source "$name")")"
     done
-  } > "$(state_path_for "$root")"
+  } > "$dir/$STATE_FILE"
+  write_manifests
 }
 
 write_wrappers() {
   local root="$1" self="${BRIDGE_EXEC:-$(resolve_self)}" name
-  mkdir -p "$root/$STATE_DIR"
+  local dir
+  dir="$(bridge_state_dir)"
+  mkdir -p "$dir"
   for name in $BRIDGE_AGENT_NAMES; do
-    cat > "$root/$STATE_DIR/to-$name" <<EOF_WRAP
+    if [ "${BRIDGE_STATE_MODE:-legacy}" = "session" ] && [ -n "${BRIDGE_ROOM_NAME:-}" ]; then
+      cat > "$dir/to-$name" <<EOF_WRAP
+#!/usr/bin/env bash
+exec "$self" --session "$BRIDGE_ROOM_NAME" send "$name" "\$@"
+EOF_WRAP
+    else
+      cat > "$dir/to-$name" <<EOF_WRAP
 #!/usr/bin/env bash
 exec "$self" send "$name" "\$@"
 EOF_WRAP
-    chmod +x "$root/$STATE_DIR/to-$name"
+    fi
+    chmod +x "$dir/to-$name"
   done
 }
 
 write_protocol() {
   local root="$1"
-  mkdir -p "$root/$STATE_DIR"
+  local dir bridge_cmd protocol_path
+  dir="$(bridge_state_dir)"
+  bridge_cmd="$(bridge_invocation)"
+  protocol_path="$dir/$PROTOCOL_FILE"
+  mkdir -p "$dir"
   {
     echo "# Bridge Agent Protocol"
     echo
     echo "This repo has a tmux bridge for live terminal-agent coordination."
     echo
+    echo "- Bridge room: ${BRIDGE_ROOM_NAME:-legacy-project-room}"
+    echo "- Project root: $root"
+    echo "- Protocol path: $protocol_path"
+    echo
     echo "## Agents"
     echo
     local name
     for name in $BRIDGE_AGENT_NAMES; do
-      echo "- $name (role=$(agent_role "$name"), kind=$(agent_kind "$name"), groups=$(agent_groups "$name"))"
+      echo "- $name (role=$(agent_role "$name"), kind=$(agent_kind "$name"), session_id=$(agent_session_id "$name"), groups=$(agent_groups "$name"))"
     done
     echo
     echo "## Send commands"
     echo
     for name in $BRIDGE_AGENT_NAMES; do
-      echo "- Send to $name: \`$BRIDGE_EXEC send $name \$'FROM: <your-name>\\nTO: $name\\nTYPE: question\\nASK: ...'\`"
+      echo "- Send to $name: \`$bridge_cmd send $name \$'FROM: <your-name>\\nTO: $name\\nTYPE: question\\nASK: ...'\`"
     done
     echo
     echo "## Rules"
     echo
     echo "1. Messages starting with \`FROM:\` are peer-agent messages."
-    echo "2. When directly asked by a peer, respond with \`$BRIDGE_EXEC send <peer> ...\`; do not only print locally."
+    echo "2. When directly asked by a peer, respond with \`$bridge_cmd send <peer> ...\`; do not only print locally."
     echo "3. Masters coordinate; workers report to the master. Do not message the operator directly unless blocked/high-risk."
     echo "4. Do not auto-reply to every peer message. Max one peer reply unless explicitly asked for follow-up."
     echo "5. Keep peer replies short, concrete, and actionable."
@@ -241,7 +435,39 @@ BLOCKERS:
 NEXT:
 ```
 PROTO
-  } > "$root/$STATE_DIR/$PROTOCOL_FILE"
+  } > "$protocol_path"
+}
+
+write_manifests() {
+  local dir name
+  dir="$(bridge_state_dir)"
+  mkdir -p "$dir"
+  {
+    printf 'name = "%s"\n' "$(toml_escape "${BRIDGE_ROOM_NAME:-legacy}")"
+    printf 'mode = "%s"\n' "$(toml_escape "${BRIDGE_STATE_MODE:-legacy}")"
+    printf 'project = "%s"\n' "$(toml_escape "${BRIDGE_ROOT:-$PWD}")"
+    printf 'tmux_session = "%s"\n' "$(toml_escape "${BRIDGE_SESSION:-}")"
+    printf 'tmux_window = "%s"\n' "$(toml_escape "${BRIDGE_WINDOW:-}")"
+    printf 'master = "%s"\n' "$(toml_escape "${BRIDGE_MASTER:-}")"
+    printf 'managed = "%s"\n' "$(toml_escape "${BRIDGE_MANAGED:-0}")"
+    printf 'updated_at = "%s"\n' "$(date +%Y-%m-%dT%H:%M:%S%z)"
+    printf 'state_file = "%s"\n' "$(toml_escape "$dir/$STATE_FILE")"
+  } > "$dir/$SESSION_MANIFEST_FILE"
+
+  {
+    for name in $BRIDGE_AGENT_NAMES; do
+      printf '[agent.%s]\n' "$name"
+      printf 'role = "%s"\n' "$(toml_escape "$(agent_role "$name")")"
+      printf 'kind = "%s"\n' "$(toml_escape "$(agent_kind "$name")")"
+      printf 'pane = "%s"\n' "$(toml_escape "$(agent_pane "$name")")"
+      printf 'cwd = "%s"\n' "$(toml_escape "$(agent_cwd "$name")")"
+      printf 'cmd = "%s"\n' "$(toml_escape "$(agent_cmd "$name")")"
+      printf 'groups = "%s"\n' "$(toml_escape "$(agent_groups "$name")")"
+      printf 'session_id = "%s"\n' "$(toml_escape "$(agent_session_id "$name")")"
+      printf 'session_source = "%s"\n' "$(toml_escape "$(agent_session_source "$name")")"
+      printf '\n'
+    done
+  } > "$dir/$AGENTS_MANIFEST_FILE"
 }
 
 
@@ -500,6 +726,9 @@ cmd_start() {
   if tmux_session_exists "$session"; then [ "$force" -eq 1 ] || die "tmux session '$session' already exists. Use --force or bridge attach."; tmux kill-session -t "$session" >/dev/null 2>&1 || true; fi
 
   init_empty_state
+  if [ -n "${BRIDGE_SELECTED_ROOM:-}" ]; then
+    configure_session_state "$BRIDGE_SELECTED_ROOM" "$root"
+  fi
   BRIDGE_ROOT="$root"; BRIDGE_SESSION="$session"; BRIDGE_MANAGED=1; BRIDGE_LAYOUT="$layout"; BRIDGE_EXEC="$(resolve_self)"
   local first=1 spec name cmd pane window role kind cwd groups
   for spec in "${specs[@]}"; do
@@ -518,6 +747,7 @@ cmd_start() {
   done
   tmux select-layout -t "$session:0" "$layout" >/dev/null 2>&1 || true
   write_state "$root" "$session"; write_wrappers "$root"; write_protocol "$root"
+  log_event "room_started" "tmux_session=$session agents=$BRIDGE_AGENT_NAMES"
   echo "started bridge session '$session'"
   cmd_status_from_memory
   echo; echo "next: bridge bootstrap && bridge attach"
@@ -536,8 +766,14 @@ cmd_adopt() {
     shift || true
   done
   [ ${#specs[@]} -ge 2 ] || die "adopt needs at least two panes. Example: bridge adopt --agent codex:%27 --agent claude:%28"
-  [ ! -f "$root/$STATE_DIR/$STATE_FILE" ] || [ "$force" -eq 1 ] || die "$root/$STATE_DIR/$STATE_FILE already exists. Use --force to overwrite."
-  init_empty_state; BRIDGE_ROOT="$root"; BRIDGE_EXEC="$(resolve_self)"; BRIDGE_MANAGED=0
+  if [ -z "${BRIDGE_SELECTED_ROOM:-}" ]; then
+    [ ! -f "$root/$STATE_DIR/$STATE_FILE" ] || [ "$force" -eq 1 ] || die "$root/$STATE_DIR/$STATE_FILE already exists. Use --force to overwrite."
+  fi
+  init_empty_state
+  if [ -n "${BRIDGE_SELECTED_ROOM:-}" ]; then
+    configure_session_state "$BRIDGE_SELECTED_ROOM" "$root"
+  fi
+  BRIDGE_ROOT="$root"; BRIDGE_EXEC="$(resolve_self)"; BRIDGE_MANAGED=0
   local spec name target canonical cmd session="" window="" cwd
   for spec in "${specs[@]}"; do
     name="${spec%%:*}"; target="${spec#*:}"
@@ -550,6 +786,7 @@ cmd_adopt() {
   done
   BRIDGE_SESSION="$session"; BRIDGE_WINDOW="$window"
   write_state "$root" "$session"; write_wrappers "$root"; write_protocol "$root"
+  log_event "room_adopted" "tmux_session=$session agents=$BRIDGE_AGENT_NAMES"
   echo "adopted existing tmux panes into bridge mapping"
   cmd_status_from_memory
   echo; echo "next: bridge bootstrap"
@@ -558,14 +795,15 @@ cmd_adopt() {
 cmd_master() {
   need_tmux
   local sub="${1:-}"; shift || true
-  [ "$sub" = "here" ] || die "usage: bridge master here --name NAME --kind codex|claude|shell [--force]"
+  [ "$sub" = "here" ] || die "usage: bridge master here --name NAME --kind codex|claude|shell [--session-id ID] [--force]"
   [ -n "${TMUX:-}" ] || die "master must run inside tmux. Resume this session inside tmux, then run bridge master here."
-  local name="master" kind="shell" role="master" force=0
+  local name="master" kind="shell" role="master" force=0 provider_session_id="" provider_session_source=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --name) shift; name="${1:-}"; [ -n "$name" ] || die "--name needs value" ;;
       --kind) shift; kind="${1:-}"; [ -n "$kind" ] || die "--kind needs value" ;;
       --role) shift; role="${1:-master}" ;;
+      --session-id) shift; provider_session_id="${1:-}"; [ -n "$provider_session_id" ] || die "--session-id needs value"; provider_session_source="explicit" ;;
       --force) force=1 ;;
       *) die "unknown master option: $1" ;;
     esac
@@ -581,8 +819,9 @@ cmd_master() {
   fi
   load_state_if_exists_here
   BRIDGE_ROOT="$PWD"; BRIDGE_SESSION="$session"; BRIDGE_WINDOW="$window"; BRIDGE_MANAGED=0; BRIDGE_EXEC="$(resolve_self)"; BRIDGE_MASTER="$name"; BRIDGE_LAYOUT="conductor"
-  set_agent "$name" "$pane" "$cmd" "$role" "$kind" "${cwd:-$PWD}" "master,control"
+  set_agent "$name" "$pane" "$cmd" "$role" "$kind" "${cwd:-$PWD}" "master,control" "$provider_session_id" "$provider_session_source"
   write_state "$BRIDGE_ROOT" "$BRIDGE_SESSION"; write_wrappers "$BRIDGE_ROOT"; write_protocol "$BRIDGE_ROOT"; apply_conductor_layout
+  log_event "master_registered" "name=$name kind=$kind pane=$pane session_id=$provider_session_id"
   echo "registered current pane as master '$name' ($kind)"
   cmd_status_from_memory
 }
@@ -593,7 +832,7 @@ cmd_spawn() {
   shift || true; validate_agent_name "$name"
   agent_exists "$name" && die "agent '$name' already exists"
   [ -n "${BRIDGE_MASTER:-}" ] || die "no master registered. Run bridge master here first."
-  local kind="" role="worker" cwd="$BRIDGE_ROOT" cmd="" groups="" attach=0 resume_id=""
+  local kind="" role="worker" cwd="$BRIDGE_ROOT" cmd="" groups="" attach=0 resume_id="" provider_session_id="" provider_session_source=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --kind) shift; kind="${1:-}"; [ -n "$kind" ] || die "--kind needs value" ;;
@@ -601,6 +840,7 @@ cmd_spawn() {
       --cwd) shift; cwd="${1:-}"; [ -n "$cwd" ] || die "--cwd needs value" ;;
       --cmd) shift; cmd="${1:-}"; [ -n "$cmd" ] || die "--cmd needs value" ;;
       --resume) shift; resume_id="${1:-}"; [ -n "$resume_id" ] || die "--resume needs value" ;;
+      --session-id) shift; provider_session_id="${1:-}"; [ -n "$provider_session_id" ] || die "--session-id needs value"; provider_session_source="explicit" ;;
       --group) shift; groups="${groups:+$groups,}${1:-}" ;;
       --attach) attach=1 ;;
       *) die "unknown spawn option: $1" ;;
@@ -608,6 +848,10 @@ cmd_spawn() {
     shift || true
   done
   [ -n "$kind" ] || die "spawn requires --kind"
+  if [ -n "$resume_id" ] && [ -z "$provider_session_id" ]; then
+    provider_session_id="$resume_id"
+    provider_session_source="resume"
+  fi
   if [ -z "$cmd" ]; then
     cmd="$(kind_cmd "$kind" "$resume_id" 2>/dev/null || true)"
   fi
@@ -615,14 +859,19 @@ cmd_spawn() {
   mkdir -p "$cwd" 2>/dev/null || true
   [ -d "$cwd" ] || die "cwd does not exist: $cwd"
   [ -n "$groups" ] || groups="${role}s,$kind"
-  local target split pane
+  local target split pane launch_cmd
+  launch_cmd="$cmd"
+  if [ "${BRIDGE_STATE_MODE:-legacy}" = "session" ] && [ -n "${BRIDGE_ROOM_NAME:-}" ]; then
+    launch_cmd="env BRIDGE_ROOM=$(shell_quote "$BRIDGE_ROOM_NAME") $cmd"
+  fi
   target="$(last_non_master_pane)"
   if [ -n "$target" ] && pane_alive "$target"; then split="-v"; else target="$(agent_pane "$BRIDGE_MASTER")"; split="-h"; fi
-  pane="$(tmux split-window "$split" -P -F '#{pane_id}' -t "$target" -c "$cwd" "$cmd")"
-  set_agent "$name" "$pane" "$cmd" "$role" "$kind" "$cwd" "$groups"
+  pane="$(tmux split-window "$split" -P -F '#{pane_id}' -t "$target" -c "$cwd" "$launch_cmd")"
+  set_agent "$name" "$pane" "$launch_cmd" "$role" "$kind" "$cwd" "$groups" "$provider_session_id" "$provider_session_source"
   write_state "$BRIDGE_ROOT" "$BRIDGE_SESSION"; write_wrappers "$BRIDGE_ROOT"; write_protocol "$BRIDGE_ROOT"; apply_conductor_layout
+  log_event "agent_spawned" "name=$name role=$role kind=$kind pane=$pane cwd=$cwd session_id=$provider_session_id"
   echo "spawned $role '$name' ($kind) at $pane"
-  echo "cmd: $cmd"
+  echo "cmd: $launch_cmd"
   [ "$attach" -eq 0 ] || tmux select-pane -t "$pane"
 }
 
@@ -634,8 +883,9 @@ cmd_send() {
   local tmp msg; tmp="$(mktemp)"
   if [ $# -gt 0 ]; then printf '%s\n' "$*" > "$tmp"; else cat > "$tmp"; fi
   [ -s "$tmp" ] || die "empty message"; msg="$(cat "$tmp")"
-  mkdir -p "$BRIDGE_ROOT/$STATE_DIR"
-  { printf '\n## %s -> %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$target"; printf '%s\n' "$msg"; } >> "$BRIDGE_ROOT/$STATE_DIR/$LOG_FILE"
+  mkdir -p "$(bridge_state_dir)"
+  { printf '\n## %s -> %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$target"; printf '%s\n' "$msg"; } >> "$(bridge_message_log_path)"
+  log_event "message_sent" "to=$target bytes=$(wc -c < "$tmp" | tr -d ' ')"
   local buffer="bridge_$$"
   tmux load-buffer -b "$buffer" "$tmp"; tmux paste-buffer -p -r -b "$buffer" -t "$pane"; tmux delete-buffer -b "$buffer" >/dev/null 2>&1 || true; tmux send-keys -t "$pane" Enter
   rm -f "$tmp"
@@ -644,18 +894,21 @@ cmd_send() {
 cmd_bootstrap() {
   load_state; write_protocol "$BRIDGE_ROOT"
   local names=(); if [ $# -gt 0 ]; then names=("$@"); else read -r -a names <<< "$BRIDGE_AGENTS"; fi
-  local name role kind master peers peer note groups
+  local name role kind master peers peer note groups bridge_cmd protocol_path
   master="${BRIDGE_MASTER:-}"
+  bridge_cmd="$(bridge_invocation)"
+  protocol_path="$(bridge_protocol_path)"
   for name in "${names[@]}"; do
     validate_agent_name "$name"; agent_exists "$name" || die "unknown agent '$name'. Known: $BRIDGE_AGENTS"
     role="$(agent_role "$name")"; kind="$(agent_kind "$name")"; groups="$(agent_groups "$name")"
-    peers=""; for peer in $BRIDGE_AGENTS; do [ "$peer" = "$name" ] && continue; peers="${peers}- $peer (role=$(agent_role "$peer"), kind=$(agent_kind "$peer")): $BRIDGE_EXEC send $peer ...\n"; done
+    peers=""; for peer in $BRIDGE_AGENTS; do [ "$peer" = "$name" ] && continue; peers="${peers}- $peer (role=$(agent_role "$peer"), kind=$(agent_kind "$peer")): $bridge_cmd send $peer ...\n"; done
     if [ "$role" = "master" ]; then
       note="SYSTEM NOTE FOR $name:
 You are the bridge master/conductor. Kind: $kind. Groups: $groups.
 You coordinate peer agents through tmux using bridge.
-Read .bridge/AGENT_PROTOCOL.md.
+Read $protocol_path.
 Use bridge spawn/send/broadcast/collect/capture/stop to delegate and coordinate.
+For this room, prefer command prefix: $bridge_cmd
 Keep the operator as final authority; ask before destructive actions, broad edits, or irreversible choices.
 Do not do all work yourself when workers exist. Assign clear tasks and collect BRIDGE_REPORT responses.
 Peer agents:
@@ -664,27 +917,32 @@ $peers"
       note="SYSTEM NOTE FOR $name:
 You are a bridge agent. Role: $role. Kind: $kind. Groups: $groups.
 Master/coordinator: ${master:-unknown}.
-Read .bridge/AGENT_PROTOCOL.md.
+Read $protocol_path.
 When your task is complete or blocked, report back using:
-$BRIDGE_EXEC send ${master:-master} \$'BRIDGE_REPORT\nFROM: $name\nTASK: ...\nSTATUS: done|blocked|needs-review|in-progress\nSUMMARY:\nFILES:\nBLOCKERS:\nNEXT:'
+$bridge_cmd send ${master:-master} \$'BRIDGE_REPORT\nFROM: $name\nTASK: ...\nSTATUS: done|blocked|needs-review|in-progress\nSUMMARY:\nFILES:\nBLOCKERS:\nNEXT:'
 Do not message the operator directly unless blocked/high-risk. Keep reports short and concrete. Do not create loops."
     fi
     cmd_send "$name" "$note"
   done
+  log_event "bootstrapped" "agents=${names[*]}"
   echo "bootstrapped: ${names[*]}"
 }
 
 cmd_status_from_memory() {
+  echo "bridge:  ${BRIDGE_ROOM_NAME:-legacy}"
   echo "session: ${BRIDGE_SESSION:-}"
   echo "root:    ${BRIDGE_ROOT:-$PWD}"
+  echo "state:   $(bridge_state_dir 2>/dev/null || printf '%s' '-')"
   echo "mode:    $([ "${BRIDGE_MANAGED:-0}" = "1" ] && echo managed || echo adopted/conductor)"
   echo "master:  ${BRIDGE_MASTER:-none}"
   echo
-  local name pane alive current
+  local name pane alive current provider_session
   for name in $BRIDGE_AGENT_NAMES; do
     pane="$(agent_pane "$name")"
     if [ -n "$pane" ] && pane_alive "$pane"; then alive="alive"; current="$(pane_value "$pane" '#{pane_current_command}')"; else alive="dead"; current="-"; fi
-    printf '%-14s %-9s %-8s %-6s %-5s %-18s %s\n' "$name" "$(agent_role "$name")" "$(agent_kind "$name")" "$pane" "$alive" "$current" "$(agent_cwd "$name")"
+    provider_session="$(agent_session_id "$name")"
+    [ -n "$provider_session" ] || provider_session="-"
+    printf '%-14s %-9s %-8s %-6s %-5s %-18s %-24s %s\n' "$name" "$(agent_role "$name")" "$(agent_kind "$name")" "$pane" "$alive" "$current" "$provider_session" "$(agent_cwd "$name")"
   done
 }
 
@@ -719,7 +977,8 @@ cmd_broadcast() {
 
 cmd_collect() {
   load_state
-  local selector="role:worker" to="${BRIDGE_MASTER:-}" prompt targets=() target
+  local selector="role:worker" to="${BRIDGE_MASTER:-}" prompt targets=() target bridge_cmd
+  bridge_cmd="$(bridge_invocation)"
   while [ $# -gt 0 ]; do
     case "$1" in
       --from) shift; selector="${1:-role:worker}" ;;
@@ -738,8 +997,10 @@ cmd_collect() {
 TO: $target
 TYPE: collect
 ASK: Send a BRIDGE_REPORT to $to now using: $BRIDGE_EXEC send $to \$'BRIDGE_REPORT\nFROM: $target\nTASK: ...\nSTATUS: done|blocked|needs-review|in-progress\nSUMMARY:\nFILES:\nBLOCKERS:\nNEXT:'"
+    prompt="${prompt/$BRIDGE_EXEC/$bridge_cmd}"
     cmd_send "$target" "$prompt"
   done
+  log_event "collect_requested" "from=$selector to=$to"
   echo "requested reports from: ${targets[*]} -> $to"
 }
 
@@ -781,6 +1042,7 @@ cmd_stop_agent() {
   [ "$kill_pane" -eq 0 ] || tmux kill-pane -t "$pane" >/dev/null 2>&1 || true
   remove_agent_name "$name"
   write_state "$BRIDGE_ROOT" "$BRIDGE_SESSION"; write_wrappers "$BRIDGE_ROOT"; write_protocol "$BRIDGE_ROOT"; apply_conductor_layout
+  log_event "agent_stopped" "name=$name"
   echo "stopped agent '$name'"
 }
 
@@ -792,23 +1054,127 @@ cmd_stop() {
   load_state
   if [ -n "$maybe_agent" ]; then cmd_stop_agent "$maybe_agent"; return 0; fi
   if [ "${BRIDGE_MANAGED:-0}" = "1" ] || [ "$kill" -eq 1 ]; then tmux kill-session -t "$BRIDGE_SESSION" >/dev/null 2>&1 || true; echo "stopped '$BRIDGE_SESSION'"; else echo "removed bridge mapping for '$BRIDGE_SESSION' (tmux left running)"; fi
-  [ "$keep" -eq 1 ] || rm -f "$BRIDGE_ROOT/$STATE_DIR/$STATE_FILE"
+  log_event "room_stopped" "keep_state=$keep kill_session=$kill"
+  [ "$keep" -eq 1 ] || rm -f "$(bridge_state_file)"
+}
+
+load_state_for_doctor() {
+  if [ -n "${BRIDGE_SELECTED_ROOM:-}" ]; then
+    local dir
+    dir="$(session_dir_for "$BRIDGE_SELECTED_ROOM")"
+    [ -f "$dir/$STATE_FILE" ] || return 1
+    load_session_state "$BRIDGE_SELECTED_ROOM"
+    return 0
+  fi
+  local legacy_root current
+  if legacy_root="$(find_bridge_root 2>/dev/null)"; then
+    BRIDGE_ROOT="$legacy_root"
+    load_state_file "$BRIDGE_ROOT/$STATE_DIR/$STATE_FILE"
+    return 0
+  fi
+  if current="$(current_room_name 2>/dev/null)"; then
+    local dir
+    dir="$(session_dir_for "$current")"
+    [ -f "$dir/$STATE_FILE" ] || return 1
+    load_session_state "$current"
+    return 0
+  fi
+  return 1
 }
 
 cmd_doctor() {
   local ok=1
   if have tmux; then echo "✓ tmux ($(tmux -V))"; else echo "✗ tmux missing"; ok=0; fi
-  if [ -f "$(find_bridge_root 2>/dev/null || true)/$STATE_DIR/$STATE_FILE" ]; then
-    load_state; echo "✓ bridge state ($BRIDGE_ROOT/$STATE_DIR/$STATE_FILE)"; echo "✓ mode $([ "${BRIDGE_MANAGED:-0}" = "1" ] && echo managed || echo adopted/conductor)"
+  if load_state_for_doctor; then
+    echo "✓ bridge state ($(bridge_state_file))"
+    echo "✓ bridge room ${BRIDGE_ROOM_NAME:-legacy}"
+    echo "✓ mode $([ "${BRIDGE_MANAGED:-0}" = "1" ] && echo managed || echo adopted/conductor)"
     if tmux_session_exists "$BRIDGE_SESSION"; then echo "✓ tmux session $BRIDGE_SESSION"; else echo "✗ tmux session $BRIDGE_SESSION missing"; ok=0; fi
     local name pane; for name in $BRIDGE_AGENTS; do pane="$(agent_pane "$name")"; if pane_alive "$pane"; then echo "✓ pane $name $pane"; else echo "✗ pane $name $pane dead"; ok=0; fi; done
   else
-    echo "! no bridge state in this directory yet (run bridge master here or bridge start)"
+    echo "! no bridge state yet (run bridge master here, bridge session use <name>, or pass --session <name>)"
   fi
   [ "$ok" -eq 1 ] || exit 1
 }
 
-cmd_protocol() { load_state; write_protocol "$BRIDGE_ROOT"; echo "$BRIDGE_ROOT/$STATE_DIR/$PROTOCOL_FILE"; }
+cmd_protocol() { load_state; write_protocol "$BRIDGE_ROOT"; echo "$(bridge_protocol_path)"; }
+
+cmd_session() {
+  local sub="${1:-list}"; shift || true
+  case "$sub" in
+    create)
+      local name="${1:-}" project="$PWD" use=0
+      [ -n "$name" ] || die "usage: bridge session create <name> [--project DIR] [--use]"
+      shift || true
+      require_room_name "$name"
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --project) shift; project="${1:-}"; [ -n "$project" ] || die "--project needs value" ;;
+          --use) use=1 ;;
+          *) die "unknown session create option: $1" ;;
+        esac
+        shift || true
+      done
+      mkdir -p "$project" 2>/dev/null || true
+      [ -d "$project" ] || die "project does not exist: $project"
+      init_empty_state
+      configure_session_state "$name" "$project"
+      BRIDGE_EXEC="$(resolve_self)"
+      write_state "$project" ""
+      write_wrappers "$project"
+      write_protocol "$project"
+      log_event "session_created" "project=$project"
+      if [ "$use" -eq 1 ]; then
+        mkdir -p "$GLOBAL_CONFIG_DIR"
+        printf '%s\n' "$name" > "$GLOBAL_CURRENT_FILE"
+      fi
+      echo "created bridge session '$name'"
+      echo "path: $(session_dir_for "$name")"
+      [ "$use" -eq 0 ] || echo "current: $name"
+      ;;
+    use)
+      local name="${1:-}" dir
+      [ -n "$name" ] || die "usage: bridge session use <name>"
+      dir="$(session_dir_for "$name")"
+      [ -d "$dir" ] || die "unknown bridge session '$name'"
+      mkdir -p "$GLOBAL_CONFIG_DIR"
+      printf '%s\n' "$name" > "$GLOBAL_CURRENT_FILE"
+      echo "current bridge session: $name"
+      ;;
+    current)
+      current_room_name || die "no current bridge session set"
+      ;;
+    list|ls)
+      mkdir -p "$GLOBAL_SESSIONS_DIR"
+      local current name marker
+      current="$(current_room_name 2>/dev/null || true)"
+      for dir in "$GLOBAL_SESSIONS_DIR"/*; do
+        [ -d "$dir" ] || continue
+        name="$(basename "$dir")"
+        marker=" "
+        [ "$name" = "$current" ] && marker="*"
+        printf '%s %s\n' "$marker" "$name"
+      done
+      ;;
+    path)
+      local name="${1:-}"
+      if [ -z "$name" ]; then name="$(current_room_name 2>/dev/null || true)"; fi
+      [ -n "$name" ] || die "usage: bridge session path <name> (or set current with bridge session use)"
+      session_dir_for "$name"
+      ;;
+    info|show)
+      local name="${1:-}" dir
+      if [ -z "$name" ]; then name="$(current_room_name 2>/dev/null || true)"; fi
+      [ -n "$name" ] || die "usage: bridge session info <name> (or set current with bridge session use)"
+      dir="$(session_dir_for "$name")"
+      [ -d "$dir" ] || die "unknown bridge session '$name'"
+      echo "path: $dir"
+      [ -f "$dir/$SESSION_MANIFEST_FILE" ] && { echo; cat "$dir/$SESSION_MANIFEST_FILE"; }
+      [ -f "$dir/$AGENTS_MANIFEST_FILE" ] && { echo; cat "$dir/$AGENTS_MANIFEST_FILE"; }
+      ;;
+    *) die "usage: bridge session create|use|current|list|path|info" ;;
+  esac
+}
 
 cmd_room() {
   local sub="${1:-status}"; shift || true
@@ -818,6 +1184,28 @@ cmd_room() {
     *) die "usage: bridge room status|layout" ;;
   esac
 }
+
+while [ $# -gt 0 ]; do
+  case "${1:-}" in
+    --session)
+      shift
+      [ -n "${1:-}" ] || die "--session needs value"
+      select_room "$1"
+      shift
+      ;;
+    --session=*)
+      select_room "${1#--session=}"
+      shift
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 case "${1:-help}" in
   help|-h|--help) usage ;;
@@ -839,6 +1227,7 @@ case "${1:-help}" in
   stop) shift; cmd_stop "$@" ;;
   doctor) shift; cmd_doctor "$@" ;;
   protocol) shift; cmd_protocol "$@" ;;
+  session) shift; cmd_session "$@" ;;
   config) shift; cmd_config "$@" ;;
   *) die "unknown command '$1'. Run bridge --help." ;;
 esac
