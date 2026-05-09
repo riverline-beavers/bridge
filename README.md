@@ -251,6 +251,8 @@ BREAKING CHANGE: major release
 
 The release job updates `package.json`, `package-lock.json`, and the bash CLI `VERSION`, publishes to npm, creates a git tag, and pushes a release commit.
 
+If the release workflow fails authentication, add or rotate the `NPM_TOKEN` repository secret and rerun the workflow.
+
 ## Cleanup
 
 Stop a worker pane and remove it from state:
