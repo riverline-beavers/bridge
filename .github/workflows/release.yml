@@ -8,8 +8,7 @@ on:
 
 permissions:
   contents: write
-  issues: write
-  pull-requests: write
+  id-token: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -37,6 +36,15 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Verify NPM_TOKEN
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "::error title=NPM_TOKEN missing::Add an npm automation/granular token as the repository secret NPM_TOKEN."
+            exit 1
+          fi
 
       - name: Release
         env:
