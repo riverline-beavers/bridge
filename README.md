@@ -231,6 +231,26 @@ bridge attach
 bridge doctor
 ```
 
+
+## Automated releases
+
+Releases are automated from `main` with GitHub Actions and semantic-release. Configure the repository secret:
+
+```txt
+NPM_TOKEN=<npm granular/automation token with publish access>
+```
+
+Use Conventional Commits to control version bumps:
+
+```txt
+fix: patch release
+feat: minor release
+feat!: major release
+BREAKING CHANGE: major release
+```
+
+The release job updates `package.json`, `package-lock.json`, and the bash CLI `VERSION`, publishes to npm, creates a git tag, and pushes a release commit.
+
 ## Cleanup
 
 Stop a worker pane and remove it from state:

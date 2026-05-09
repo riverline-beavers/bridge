@@ -1,2 +1,4 @@
 .DS_Store
 .bridge/
+node_modules/
+*.tgz
