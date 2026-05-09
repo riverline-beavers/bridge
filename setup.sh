@@ -26,6 +26,8 @@ Usage:
 
 After install:
   bridge doctor
+  # or, when installed through npm:
+  bridge setup
   # restart Codex/Claude sessions to pick up the skill if needed
 HELP
 }

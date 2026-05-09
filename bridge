@@ -40,12 +40,14 @@ Usage:
   bridge stop [agent] [--keep-state] [--kill-session]
   bridge doctor
   bridge protocol
+  bridge setup [--reset-config]
   bridge session create|use|current|list|path|info
   bridge config init|show|path|set <kind>.<field> <value>
 
 Examples:
   bridge session create staging-drift --project /path/to/projects --use
   bridge --session staging-drift master here --name lead --kind claude
+  bridge setup
   bridge config init
   bridge master here --name lead --kind claude
   bridge spawn service_a --kind codex --role worker --cwd ~/service-a
@@ -68,6 +70,20 @@ resolve_self() {
     *) printf '%s/%s\n' "$(cd "$(dirname "$0")" && pwd)" "$(basename "$0")" ;;
   esac
 }
+
+source_dir() {
+  local source="${BASH_SOURCE[0]:-$0}" dir link
+  while [ -L "$source" ]; do
+    dir="$(cd -P "$(dirname "$source")" && pwd)"
+    link="$(readlink "$source")"
+    case "$link" in
+      /*) source="$link" ;;
+      *) source="$dir/$link" ;;
+    esac
+  done
+  cd -P "$(dirname "$source")" && pwd
+}
+
 
 safe_session_name() { printf '%s' "$1" | sed 's/[^A-Za-z0-9_.-]/-/g; s/^-*//; s/-*$//'; }
 
@@ -643,6 +659,42 @@ cmd_config() {
       ;;
     *) die "usage: bridge config init|show|path|set|get" ;;
   esac
+}
+
+
+cmd_setup() {
+  local reset_config=0 src skill_src codex_dest claude_dest
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reset-config) reset_config=1 ;;
+      --help|-h|help) echo "usage: bridge setup [--reset-config]"; return 0 ;;
+      *) die "unknown setup option: $1" ;;
+    esac
+    shift || true
+  done
+
+  src="$(source_dir)"
+  skill_src="$src/skill/bridge"
+  [ -f "$skill_src/SKILL.md" ] || die "missing bundled bridge skill at $skill_src/SKILL.md"
+
+  mkdir -p "$GLOBAL_CONFIG_DIR"
+  if [ "$reset_config" -eq 1 ] || [ ! -f "$GLOBAL_CONFIG_FILE" ]; then
+    config_default_content > "$GLOBAL_CONFIG_FILE"
+    echo "installed bridge config: $GLOBAL_CONFIG_FILE"
+  else
+    echo "preserved bridge config: $GLOBAL_CONFIG_FILE"
+  fi
+
+  codex_dest="$HOME/.codex/skills/bridge"
+  claude_dest="$HOME/.claude/skills/bridge"
+  rm -rf "$codex_dest" "$claude_dest"
+  mkdir -p "$(dirname "$codex_dest")" "$(dirname "$claude_dest")"
+  cp -R "$skill_src" "$codex_dest"
+  cp -R "$skill_src" "$claude_dest"
+  echo "installed bridge skill: $codex_dest"
+  echo "installed bridge skill: $claude_dest"
+  echo
+  echo "Bridge setup complete. Restart Codex/Claude sessions if they do not see the skill."
 }
 
 tmux_session_exists() { tmux has-session -t "$1" >/dev/null 2>&1; }
@@ -1351,6 +1403,7 @@ case "${1:-help}" in
   stop) shift; cmd_stop "$@" ;;
   doctor) shift; cmd_doctor "$@" ;;
   protocol) shift; cmd_protocol "$@" ;;
+  setup) shift; cmd_setup "$@" ;;
   session) shift; cmd_session "$@" ;;
   config) shift; cmd_config "$@" ;;
   *) die "unknown command '$1'. Run bridge --help." ;;

@@ -6,24 +6,34 @@ No SDKs. No APIs. No daemon. Just a global `bridge` shell command + tmux panes.
 
 ## Install globally
 
+Recommended npm install:
+
 ```bash
-./setup.sh --force
+npm install -g @riverline/bridge-cli
+bridge setup
 ```
 
-This installs:
+`npm install -g` installs the `bridge` CLI. `bridge setup` explicitly installs or updates:
 
 ```txt
-~/.local/bin/bridge
 ~/.bridge/config.toml
 ~/.codex/skills/bridge
 ~/.claude/skills/bridge
 ```
 
-If needed, add this to your shell rc:
+Repo checkout install is also supported:
+
+```bash
+./setup.sh --force
+```
+
+That additionally copies the CLI to `~/.local/bin/bridge`. If needed, add this to your shell rc:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
+
+Bridge intentionally does not use npm `postinstall` hooks to mutate your home directory. Run `bridge setup` when you want skills/config installed.
 
 ## Global config
 
@@ -59,6 +69,7 @@ Manage config:
 bridge config show
 bridge config set codex.cmd "zsh -lic 'your-codex-alias'"
 bridge config set claude.cmd "zsh -lic 'your-claude-alias'"
+bridge setup --reset-config   # reset config to package defaults and reinstall skills
 ```
 
 ## Session mapping model
