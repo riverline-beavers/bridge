@@ -237,7 +237,7 @@ bridge doctor
 Releases are automated from `main` with GitHub Actions and semantic-release. Configure the repository secret:
 
 ```txt
-NPM_TOKEN=<npm granular/automation token with publish access>
+NPM_TOKEN=<npm automation token, or granular token with publish access and 2FA bypass>
 ```
 
 Use Conventional Commits to control version bumps:
@@ -249,9 +249,9 @@ feat!: major release
 BREAKING CHANGE: major release
 ```
 
-The release job updates `package.json`, `package-lock.json`, and the bash CLI `VERSION`, publishes to npm, creates a git tag, and pushes a release commit.
+The release job syncs `package.json`, `package-lock.json`, and the bash CLI `VERSION` inside CI before publishing, then publishes to npm and creates a git tag/GitHub release.
 
-If the release workflow fails authentication, add or rotate the `NPM_TOKEN` repository secret and rerun the workflow.
+If the release workflow fails authentication, add or rotate the `NPM_TOKEN` repository secret and rerun the workflow. If npm returns `EOTP`, recreate the token with 2FA bypass enabled; normal login tokens still require a browser OTP.
 
 ## Cleanup
 
