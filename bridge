@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.5.0"
+VERSION="0.5.1"
 STATE_DIR=".bridge"
 STATE_FILE="state.env"
 LOG_FILE="log.md"
@@ -26,11 +26,12 @@ Usage:
   bridge start [--name NAME] [--agent name:command]... [--attach] [--force]
   bridge adopt --agent name:pane --agent name:pane [--force]
   bridge master here --name NAME --kind codex|claude|shell [--session-id ID] [--force]
-  bridge spawn <name> --kind codex|claude|shell [--resume ID] [--session-id ID] [--role worker|reviewer] [--cwd DIR] [--cmd CMD] [--group GROUP]
+  bridge spawn <name> --kind codex|claude|shell [--resume ID] [--session-id ID] [--role worker|reviewer] [--cwd DIR] [--cmd CMD] [--group GROUP] [--no-wait]
   bridge send <agent> [message...]
   bridge broadcast [--role ROLE | --kind KIND | --group GROUP | --all] [message...]
   bridge collect [--from role:worker] [--to MASTER]
   bridge capture <agent> [--last N]
+  bridge wait <agent> [--timeout SEC] [--pattern REGEX]
   bridge bootstrap [agent...]
   bridge layout apply
   bridge titles apply|off
@@ -255,6 +256,7 @@ agent_cwd() { local v; v="$(agent_prop "$1" CWD)"; printf '%s' "${v:-$BRIDGE_ROO
 agent_groups() { local v; v="$(agent_prop "$1" GROUPS)"; printf '%s' "${v:-}"; }
 agent_session_id() { local v; v="$(agent_prop "$1" SESSION_ID)"; printf '%s' "${v:-}"; }
 agent_session_source() { local v; v="$(agent_prop "$1" SESSION_SOURCE)"; printf '%s' "${v:-}"; }
+agent_ready() { local v; v="$(agent_prop "$1" READY)"; printf '%s' "${v:-1}"; }
 
 toml_escape() {
   local s="$1"
@@ -311,7 +313,7 @@ remove_agent_name() {
 }
 
 set_agent() {
-  local name="$1" pane="$2" cmd="$3" role="$4" kind="$5" cwd="$6" groups="$7" session_id="${8:-}" session_source="${9:-}"
+  local name="$1" pane="$2" cmd="$3" role="$4" kind="$5" cwd="$6" groups="$7" session_id="${8:-}" session_source="${9:-}" ready="${10:-1}"
   validate_agent_name "$name"
   eval "BRIDGE_PANE_$name=\$pane"
   eval "BRIDGE_CMD_$name=\$cmd"
@@ -321,8 +323,15 @@ set_agent() {
   eval "BRIDGE_GROUPS_$name=\$groups"
   eval "BRIDGE_SESSION_ID_$name=\$session_id"
   eval "BRIDGE_SESSION_SOURCE_$name=\$session_source"
+  eval "BRIDGE_READY_$name=\$ready"
   append_agent_name "$name"
   set_pane_title "$name"
+}
+
+mark_agent_ready() {
+  local name="$1"
+  validate_agent_name "$name"
+  eval "BRIDGE_READY_$name=1"
 }
 
 write_state() {
@@ -356,6 +365,7 @@ write_state() {
       printf 'BRIDGE_GROUPS_%s=%s\n' "$name" "$(shell_quote "$(agent_groups "$name")")"
       printf 'BRIDGE_SESSION_ID_%s=%s\n' "$name" "$(shell_quote "$(agent_session_id "$name")")"
       printf 'BRIDGE_SESSION_SOURCE_%s=%s\n' "$name" "$(shell_quote "$(agent_session_source "$name")")"
+      printf 'BRIDGE_READY_%s=%s\n' "$name" "$(shell_quote "$(agent_ready "$name")")"
     done
   } > "$dir/$STATE_FILE"
   write_manifests
@@ -465,6 +475,7 @@ write_manifests() {
       printf 'groups = "%s"\n' "$(toml_escape "$(agent_groups "$name")")"
       printf 'session_id = "%s"\n' "$(toml_escape "$(agent_session_id "$name")")"
       printf 'session_source = "%s"\n' "$(toml_escape "$(agent_session_source "$name")")"
+      printf 'ready = "%s"\n' "$(toml_escape "$(agent_ready "$name")")"
       printf '\n'
     done
   } > "$dir/$AGENTS_MANIFEST_FILE"
@@ -479,14 +490,20 @@ config_default_content() {
 [kind.codex]
 cmd = "zsh -lic 'cx'"
 resume = "zsh -lic 'cx resume {id}'"
+ready_pattern = "Ready|Context [0-9]+%|Run /"
+ready_timeout = "45"
 
 [kind.claude]
 cmd = "zsh -lic 'c'"
 resume = "zsh -lic 'c --resume {id}'"
+ready_pattern = "Claude Code|^>"
+ready_timeout = "45"
 
 [kind.shell]
 cmd = "zsh -lic '$SHELL'"
 resume = ""
+ready_pattern = ""
+ready_timeout = "0"
 CONFIG
 }
 
@@ -569,6 +586,31 @@ kind_cmd() {
   printf '%s\n' "$template"
 }
 
+kind_ready_pattern() {
+  local kind="$1" pattern
+  pattern="$(config_get "kind.$kind.ready_pattern" 2>/dev/null || true)"
+  if [ -z "$pattern" ]; then
+    case "$kind" in
+      codex) pattern="Ready|Context [0-9]+%|Run /" ;;
+      claude) pattern="Claude Code|^>" ;;
+      *) pattern="" ;;
+    esac
+  fi
+  printf '%s\n' "$pattern"
+}
+
+kind_ready_timeout() {
+  local kind="$1" timeout
+  timeout="$(config_get "kind.$kind.ready_timeout" 2>/dev/null || true)"
+  if [ -z "$timeout" ]; then
+    case "$kind" in
+      codex|claude) timeout="45" ;;
+      *) timeout="0" ;;
+    esac
+  fi
+  printf '%s\n' "$timeout"
+}
+
 cmd_config() {
   local sub="${1:-show}"; shift || true
   case "$sub" in
@@ -607,6 +649,57 @@ tmux_session_exists() { tmux has-session -t "$1" >/dev/null 2>&1; }
 pane_alive() { tmux display-message -p -t "$1" '#{pane_id}' >/dev/null 2>&1; }
 pane_value() { tmux display-message -p -t "$1" "$2" 2>/dev/null; }
 current_tmux_pane() { tmux display-message -p '#{pane_id}' 2>/dev/null; }
+
+pane_capture_last() {
+  local pane="$1" last="${2:-80}"
+  tmux capture-pane -p -t "$pane" -S "-$last" 2>/dev/null || true
+}
+
+pane_matches_pattern() {
+  local pane="$1" pattern="$2"
+  [ -n "$pattern" ] || return 0
+  pane_capture_last "$pane" 120 | grep -Eiq "$pattern"
+}
+
+wait_pane_ready() {
+  local pane="$1" kind="$2" timeout="${3:-}" pattern="${4:-}"
+  [ -n "$timeout" ] || timeout="$(kind_ready_timeout "$kind")"
+  [ -n "$pattern" ] || pattern="$(kind_ready_pattern "$kind")"
+  case "$timeout" in ''|*[!0-9]*) timeout=45 ;; esac
+  [ "$timeout" -le 0 ] && return 0
+  [ -z "$pattern" ] && return 0
+  local start now
+  start="$(date +%s)"
+  while true; do
+    pane_alive "$pane" || return 1
+    if pane_matches_pattern "$pane" "$pattern"; then
+      # Tiny settle time: TUI printed readiness; give it one beat to own stdin.
+      sleep 0.25
+      return 0
+    fi
+    now="$(date +%s)"
+    [ $((now - start)) -ge "$timeout" ] && return 1
+    sleep 1
+  done
+}
+
+wait_agent_ready() {
+  local name="$1" timeout="${2:-}" pattern="${3:-}" pane kind
+  agent_exists "$name" || die "unknown agent '$name'"
+  pane="$(agent_pane "$name")"; kind="$(agent_kind "$name")"
+  pane_alive "$pane" || die "pane $pane is not alive"
+  if wait_pane_ready "$pane" "$kind" "$timeout" "$pattern"; then
+    mark_agent_ready "$name"
+    write_state "$BRIDGE_ROOT" "$BRIDGE_SESSION"
+    log_event "agent_ready" "name=$name pane=$pane kind=$kind"
+    return 0
+  fi
+  log_event "agent_ready_timeout" "name=$name pane=$pane kind=$kind timeout=${timeout:-$(kind_ready_timeout "$kind")}"
+  echo "bridge: agent '$name' did not become ready before timeout" >&2
+  echo "bridge: last pane output:" >&2
+  pane_capture_last "$pane" 40 >&2 || true
+  return 1
+}
 
 agent_title() {
   local name="$1" role kind
@@ -828,11 +921,11 @@ cmd_master() {
 
 cmd_spawn() {
   need_tmux; load_state
-  local name="${1:-}"; [ -n "$name" ] || die "usage: bridge spawn <name> --kind KIND [--resume ID] [--role ROLE] [--cwd DIR] [--cmd CMD]"
+  local name="${1:-}"; [ -n "$name" ] || die "usage: bridge spawn <name> --kind KIND [--resume ID] [--role ROLE] [--cwd DIR] [--cmd CMD] [--no-wait]"
   shift || true; validate_agent_name "$name"
   agent_exists "$name" && die "agent '$name' already exists"
   [ -n "${BRIDGE_MASTER:-}" ] || die "no master registered. Run bridge master here first."
-  local kind="" role="worker" cwd="$BRIDGE_ROOT" cmd="" groups="" attach=0 resume_id="" provider_session_id="" provider_session_source=""
+  local kind="" role="worker" cwd="$BRIDGE_ROOT" cmd="" groups="" attach=0 resume_id="" provider_session_id="" provider_session_source="" wait_for_ready=1 ready_timeout="" ready_pattern=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --kind) shift; kind="${1:-}"; [ -n "$kind" ] || die "--kind needs value" ;;
@@ -841,6 +934,10 @@ cmd_spawn() {
       --cmd) shift; cmd="${1:-}"; [ -n "$cmd" ] || die "--cmd needs value" ;;
       --resume) shift; resume_id="${1:-}"; [ -n "$resume_id" ] || die "--resume needs value" ;;
       --session-id) shift; provider_session_id="${1:-}"; [ -n "$provider_session_id" ] || die "--session-id needs value"; provider_session_source="explicit" ;;
+      --wait) wait_for_ready=1 ;;
+      --no-wait) wait_for_ready=0 ;;
+      --wait-timeout) shift; ready_timeout="${1:-}"; [ -n "$ready_timeout" ] || die "--wait-timeout needs value" ;;
+      --ready-pattern) shift; ready_pattern="${1:-}"; [ -n "$ready_pattern" ] || die "--ready-pattern needs value" ;;
       --group) shift; groups="${groups:+$groups,}${1:-}" ;;
       --attach) attach=1 ;;
       *) die "unknown spawn option: $1" ;;
@@ -867,9 +964,15 @@ cmd_spawn() {
   target="$(last_non_master_pane)"
   if [ -n "$target" ] && pane_alive "$target"; then split="-v"; else target="$(agent_pane "$BRIDGE_MASTER")"; split="-h"; fi
   pane="$(tmux split-window "$split" -P -F '#{pane_id}' -t "$target" -c "$cwd" "$launch_cmd")"
-  set_agent "$name" "$pane" "$launch_cmd" "$role" "$kind" "$cwd" "$groups" "$provider_session_id" "$provider_session_source"
+  set_agent "$name" "$pane" "$launch_cmd" "$role" "$kind" "$cwd" "$groups" "$provider_session_id" "$provider_session_source" "0"
   write_state "$BRIDGE_ROOT" "$BRIDGE_SESSION"; write_wrappers "$BRIDGE_ROOT"; write_protocol "$BRIDGE_ROOT"; apply_conductor_layout
   log_event "agent_spawned" "name=$name role=$role kind=$kind pane=$pane cwd=$cwd session_id=$provider_session_id"
+  if [ "$wait_for_ready" -eq 1 ]; then
+    wait_agent_ready "$name" "$ready_timeout" "$ready_pattern" || die "worker '$name' spawned but did not become ready"
+  else
+    mark_agent_ready "$name"
+    write_state "$BRIDGE_ROOT" "$BRIDGE_SESSION"
+  fi
   echo "spawned $role '$name' ($kind) at $pane"
   echo "cmd: $launch_cmd"
   [ "$attach" -eq 0 ] || tmux select-pane -t "$pane"
@@ -880,6 +983,9 @@ cmd_send() {
   local target="${1:-}"; [ -n "$target" ] || die "usage: bridge send <agent> [message...]"; shift || true
   validate_agent_name "$target"; load_state
   local pane; pane="$(agent_pane "$target")"; [ -n "$pane" ] || die "unknown agent '$target'. Known: $BRIDGE_AGENTS"; pane_alive "$pane" || die "tmux pane $pane is not alive"
+  if [ "$(agent_ready "$target")" != "1" ]; then
+    wait_agent_ready "$target" "" "" || die "agent '$target' is not ready"
+  fi
   local tmp msg; tmp="$(mktemp)"
   if [ $# -gt 0 ]; then printf '%s\n' "$*" > "$tmp"; else cat > "$tmp"; fi
   [ -s "$tmp" ] || die "empty message"; msg="$(cat "$tmp")"
@@ -1011,6 +1117,23 @@ cmd_capture() {
   agent_exists "$name" || die "unknown agent '$name'"
   local pane; pane="$(agent_pane "$name")"; pane_alive "$pane" || die "pane $pane is not alive"
   tmux capture-pane -p -t "$pane" -S "-$last"
+}
+
+cmd_wait() {
+  need_tmux; load_state
+  local name="${1:-}" timeout="" pattern=""
+  [ -n "$name" ] || die "usage: bridge wait <agent> [--timeout SEC] [--pattern REGEX]"
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --timeout) shift; timeout="${1:-}"; [ -n "$timeout" ] || die "--timeout needs value" ;;
+      --pattern) shift; pattern="${1:-}"; [ -n "$pattern" ] || die "--pattern needs value" ;;
+      *) die "unknown wait option: $1" ;;
+    esac
+    shift || true
+  done
+  wait_agent_ready "$name" "$timeout" "$pattern"
+  echo "ready: $name"
 }
 
 cmd_layout() {
@@ -1218,6 +1341,7 @@ case "${1:-help}" in
   broadcast) shift; cmd_broadcast "$@" ;;
   collect) shift; cmd_collect "$@" ;;
   capture) shift; cmd_capture "$@" ;;
+  wait) shift; cmd_wait "$@" ;;
   bootstrap) shift; cmd_bootstrap "$@" ;;
   layout) shift; cmd_layout "$@" ;;
   titles) shift; cmd_titles "$@" ;;

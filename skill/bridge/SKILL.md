@@ -75,6 +75,12 @@ bridge --session <room-name> spawn <name> --kind codex --role worker --cwd <repo
 bridge --session <room-name> spawn <name> --kind claude --role worker --cwd <repo> --resume <id>
 ```
 
+`bridge spawn` waits for Codex/Claude workers to become ready before returning. Do not immediately bypass this with background jobs or detached shell pipelines; wait for `bridge spawn` to finish before sending that worker its first task. If a worker was adopted or looks unready, run:
+
+```bash
+bridge --session <room-name> wait <agent> --timeout 45
+```
+
 After spawning or registering agents, run:
 
 ```bash
