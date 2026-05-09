@@ -37,12 +37,12 @@ Defaults:
 
 ```toml
 [kind.codex]
-cmd = "zsh -lic 'cx'"
-resume = "zsh -lic 'cx resume {id}'"
+cmd = "codex"
+resume = "codex resume {id}"
 
 [kind.claude]
-cmd = "zsh -lic 'c'"
-resume = "zsh -lic 'c --resume {id}'"
+cmd = "claude"
+resume = "claude --resume {id}"
 ```
 
 So agents/skills can spawn workers without passing explicit shell commands:
@@ -57,8 +57,8 @@ Manage config:
 
 ```bash
 bridge config show
-bridge config set codex.cmd "zsh -lic 'cx'"
-bridge config set claude.cmd "zsh -lic 'c'"
+bridge config set codex.cmd "zsh -lic 'your-codex-alias'"
+bridge config set claude.cmd "zsh -lic 'your-claude-alias'"
 ```
 
 ## Session mapping model
@@ -76,13 +76,13 @@ bridge config set claude.cmd "zsh -lic 'c'"
   to-<agent>             # convenience wrappers generated from state
 ```
 
-This lets the same project run multiple bridge rooms in parallel without creating project-local `.bridge/` folders. Use human names like `branch-sync`, `pr-review`, or `staging-main-sync`:
+This lets the same project run multiple bridge rooms in parallel without creating project-local `.bridge/` folders. Use human names like `staging-drift`, `pr-review`, or `branch-sync`:
 
 ```bash
-bridge session create branch-sync --project /path/to/project --use
-bridge --session branch-sync master here --name lead --kind claude
-bridge --session branch-sync spawn codex_a --kind codex --cwd /path/to/project
-bridge --session branch-sync status
+bridge session create staging-drift --project /path/to/project --use
+bridge --session staging-drift master here --name lead --kind claude
+bridge --session staging-drift spawn codex_a --kind codex --cwd /path/to/project
+bridge --session staging-drift status
 ```
 
 Legacy project-local `.bridge/state.env` rooms still work for backwards compatibility. If no `--session` is passed, bridge first looks for project-local legacy state, then falls back to `bridge session use <name>`.
@@ -146,7 +146,7 @@ Claude master example:
 ```bash
 cd /path/to/project
 tmux new -s bridge-master
-c --resume <CLAUDE_SESSION_ID>
+claude --resume <CLAUDE_SESSION_ID>
 ```
 
 Codex master example:
@@ -154,7 +154,7 @@ Codex master example:
 ```bash
 cd /path/to/project
 tmux new -s bridge-master
-cx resume <CODEX_SESSION_ID>
+codex resume <CODEX_SESSION_ID>
 ```
 
 From inside the master agent/session, register the current pane:
@@ -172,15 +172,15 @@ bridge master here --name lead --kind codex
 Then spawn workers:
 
 ```bash
-bridge spawn worker_a \
+bridge spawn service_a \
   --kind codex \
   --role worker \
-  --cwd /path/to/project-a
+  --cwd /path/to/projects/service-a
 
 bridge spawn reviewer \
   --kind claude \
   --role reviewer \
-  --cwd /path/to/project-b
+  --cwd /path/to/projects/service-b
 ```
 
 Bootstrap everyone:
@@ -214,9 +214,9 @@ bridge bootstrap
 ## Useful commands
 
 ```bash
-bridge session create branch-sync --project /repo --use
+bridge session create staging-drift --project /repo --use
 bridge session list
-bridge --session branch-sync status
+bridge --session staging-drift status
 bridge status
 bridge room status
 bridge capture worker1 --last 300

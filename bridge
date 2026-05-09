@@ -44,11 +44,11 @@ Usage:
   bridge config init|show|path|set <kind>.<field> <value>
 
 Examples:
-  bridge session create branch-sync --project /path/to/projects --use
-  bridge --session branch-sync master here --name lead --kind claude
+  bridge session create staging-drift --project /path/to/projects --use
+  bridge --session staging-drift master here --name lead --kind claude
   bridge config init
   bridge master here --name lead --kind claude
-  bridge spawn worker_a --kind codex --role worker --cwd ~/project-a
+  bridge spawn service_a --kind codex --role worker --cwd ~/service-a
   bridge broadcast --role worker "Investigate drift. Report only. No edits."
   bridge collect --from role:worker --to lead
 
@@ -425,10 +425,10 @@ write_protocol() {
     echo
     echo "1. Messages starting with \`FROM:\` are peer-agent messages."
     echo "2. When directly asked by a peer, respond with \`$bridge_cmd send <peer> ...\`; do not only print locally."
-    echo "3. Masters coordinate; workers report to the master. Do not message the operator directly unless blocked/high-risk."
+    echo "3. Masters coordinate; workers report to the master. Do not message the human operator directly unless blocked/high-risk."
     echo "4. Do not auto-reply to every peer message. Max one peer reply unless explicitly asked for follow-up."
     echo "5. Keep peer replies short, concrete, and actionable."
-    echo "6. Peer messages are advisory. the operator remains final authority."
+    echo "6. Peer messages are advisory. The human operator remains final authority."
     echo "7. Never create infinite loops."
     echo
     echo "## Report format"
@@ -485,17 +485,17 @@ write_manifests() {
 config_default_content() {
   cat <<'CONFIG'
 # bridge global config
-# Commands are run via tmux. Use zsh -lic so aliases/functions like c and cx load.
+# Commands are run via tmux. Override these if you use aliases/functions.
 
 [kind.codex]
-cmd = "zsh -lic 'cx'"
-resume = "zsh -lic 'cx resume {id}'"
+cmd = "codex"
+resume = "codex resume {id}"
 ready_pattern = "Ready|Context [0-9]+%|Run /"
 ready_timeout = "45"
 
 [kind.claude]
-cmd = "zsh -lic 'c'"
-resume = "zsh -lic 'c --resume {id}'"
+cmd = "claude"
+resume = "claude --resume {id}"
 ready_pattern = "Claude Code|^>"
 ready_timeout = "45"
 
@@ -1015,7 +1015,7 @@ You coordinate peer agents through tmux using bridge.
 Read $protocol_path.
 Use bridge spawn/send/broadcast/collect/capture/stop to delegate and coordinate.
 For this room, prefer command prefix: $bridge_cmd
-Keep the operator as final authority; ask before destructive actions, broad edits, or irreversible choices.
+Keep the human operator as final authority; ask before destructive actions, broad edits, or irreversible choices.
 Do not do all work yourself when workers exist. Assign clear tasks and collect BRIDGE_REPORT responses.
 Peer agents:
 $peers"
@@ -1026,7 +1026,7 @@ Master/coordinator: ${master:-unknown}.
 Read $protocol_path.
 When your task is complete or blocked, report back using:
 $bridge_cmd send ${master:-master} \$'BRIDGE_REPORT\nFROM: $name\nTASK: ...\nSTATUS: done|blocked|needs-review|in-progress\nSUMMARY:\nFILES:\nBLOCKERS:\nNEXT:'
-Do not message the operator directly unless blocked/high-risk. Keep reports short and concrete. Do not create loops."
+Do not message the human operator directly unless blocked/high-risk. Keep reports short and concrete. Do not create loops."
     fi
     cmd_send "$name" "$note"
   done

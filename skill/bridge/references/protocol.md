@@ -27,7 +27,7 @@ CONSTRAINTS: read-only unless explicitly authorized; report back with BRIDGE_REP
 ## Worker behavioral contract
 
 - Report to master via `bridge send <master> ...`.
-- Do not message the operator directly unless blocked/high-risk.
+- Do not message the user directly unless blocked/high-risk.
 - Do not create loops.
 - Keep reports short and actionable.
 - Do not edit unless the task explicitly authorizes edits.
@@ -36,5 +36,5 @@ CONSTRAINTS: read-only unless explicitly authorized; report back with BRIDGE_REP
 
 - Delegate bounded tasks.
 - Collect and synthesize.
-- Ask the operator before risky/destructive operations.
+- Ask the user before risky/destructive operations.
 - Stop workers when they are no longer needed.

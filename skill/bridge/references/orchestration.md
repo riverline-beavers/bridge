@@ -11,7 +11,7 @@ Use rounds:
 2. Master synthesis
    - Collect reports.
    - Build global order of operations.
-   - Ask the operator before executing.
+   - Ask the user before executing.
 3. Execution
    - Assign explicit cherry-pick/conflict tasks.
    - Workers report files touched and tests run.
