@@ -1,6 +1,6 @@
 {
   "name": "@riverline/bridge-cli",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "tmux-based bridge for live Claude/Codex agent orchestration",
   "bin": {
     "bridge": "bridge"
