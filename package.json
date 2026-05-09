@@ -3,7 +3,7 @@
   "version": "0.5.1",
   "description": "tmux-based bridge for live Claude/Codex agent orchestration",
   "bin": {
-    "bridge": "./bridge"
+    "bridge": "bridge"
   },
   "files": [
     "bridge",
