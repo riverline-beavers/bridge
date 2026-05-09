@@ -17,7 +17,7 @@ Before starting orchestration, run:
 command -v bridge && test -n "${TMUX:-}" && tmux display-message -p '#{pane_id}'
 ```
 
-- If `bridge` is missing: tell the user to install it with `npm install -g @riverline/bridge-cli && bridge setup` or from a repo checkout with `./setup.sh --force`.
+- If `bridge` is missing: tell the user to install it with `npm install -g @riverline/bridge-cli && bridge setup`.
 - If worker command presets may be wrong, inspect `bridge config show`. Defaults launch `codex` and `claude`; users can override presets for aliases/functions in `~/.bridge/config.toml`.
 - If not inside tmux: stop. Tell the user to resume this master session inside tmux, then ask again.
 - If the current tmux window has more than one pane, prefer asking the user to move/resume the master in a clean tmux window before spawning workers. Use `bridge master here --force` only if the user accepts layout churn.

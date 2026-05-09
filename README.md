@@ -21,17 +21,6 @@ bridge setup
 ~/.claude/skills/bridge
 ```
 
-Repo checkout install is also supported:
-
-```bash
-./setup.sh --force
-```
-
-That additionally copies the CLI to `~/.local/bin/bridge`. If needed, add this to your shell rc:
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
 
 Bridge intentionally does not use npm `postinstall` hooks to mutate your home directory. Run `bridge setup` when you want skills/config installed.
 

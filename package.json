@@ -1,6 +1,6 @@
 {
   "name": "@riverline/bridge-cli",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "tmux-based bridge for live Claude/Codex agent orchestration",
   "bin": {
     "bridge": "bridge"
@@ -25,14 +25,6 @@
     "orchestration"
   ],
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/riverline-beavers/bridge.git"
-  },
-  "bugs": {
-    "url": "https://github.com/riverline-beavers/bridge/issues"
-  },
-  "homepage": "https://github.com/riverline-beavers/bridge#readme",
   "engines": {
     "node": ">=18"
   }
