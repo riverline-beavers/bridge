@@ -40,5 +40,13 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/riverline-beavers/bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/riverline-beavers/bridge/issues"
+  },
+  "homepage": "https://github.com/riverline-beavers/bridge#readme"
 }

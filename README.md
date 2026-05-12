@@ -1,5 +1,9 @@
 # bridge
 
+[![npm version](https://img.shields.io/npm/v/@riverline/bridge-cli.svg)](https://www.npmjs.com/package/@riverline/bridge-cli)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Release](https://github.com/riverline-beavers/bridge/actions/workflows/release.yml/badge.svg)](https://github.com/riverline-beavers/bridge/actions/workflows/release.yml)
+
 Tiny tmux command center for live terminal agents.
 
 No SDKs. No APIs. No daemon. Just a global `bridge` shell command + tmux panes.
