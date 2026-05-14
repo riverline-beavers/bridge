@@ -81,6 +81,12 @@ bridge --session <room-name> spawn <name> --kind claude --role worker --cwd <rep
 bridge --session <room-name> wait <agent> --timeout 45
 ```
 
+If the pane is visibly ready but readiness state is stuck, use the explicit escape hatch once:
+
+```bash
+bridge --session <room-name> send --force-ready <agent> "message"
+```
+
 After spawning or registering agents, run:
 
 ```bash

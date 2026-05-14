@@ -26,8 +26,8 @@ Usage:
   bridge start [--name NAME] [--agent name:command]... [--attach] [--force]
   bridge adopt --agent name:pane --agent name:pane [--force]
   bridge master here --name NAME --kind codex|claude|shell [--session-id ID] [--force]
-  bridge spawn <name> --kind codex|claude|shell [--resume ID] [--session-id ID] [--role worker|reviewer] [--cwd DIR] [--cmd CMD] [--group GROUP] [--no-wait]
-  bridge send <agent> [message...]
+  bridge spawn <name> --kind codex|claude|shell [--resume ID] [--session-id ID] [--role worker|reviewer] [--cwd DIR] [--cmd CMD] [--group GROUP] [--no-wait|--force-ready]
+  bridge send [--force-ready] <agent> [message...]
   bridge broadcast [--role ROLE | --kind KIND | --group GROUP | --all] [message...]
   bridge collect [--from role:worker] [--to MASTER]
   bridge capture <agent> [--last N]
@@ -506,7 +506,7 @@ config_default_content() {
 [kind.codex]
 cmd = "codex"
 resume = "codex resume {id}"
-ready_pattern = "Ready|Context [0-9]+%|Run /"
+ready_pattern = "Ready|^›"
 ready_timeout = "45"
 
 [kind.claude]
@@ -607,7 +607,7 @@ kind_ready_pattern() {
   pattern="$(config_get "kind.$kind.ready_pattern" 2>/dev/null || true)"
   if [ -z "$pattern" ]; then
     case "$kind" in
-      codex) pattern="Ready|Context [0-9]+%|Run /" ;;
+      codex) pattern="Ready|^›" ;;
       claude) pattern="Claude Code|^>" ;;
       *) pattern="" ;;
     esac
@@ -713,6 +713,57 @@ pane_matches_pattern() {
   pane_capture_last "$pane" 120 | grep -Eiq "$pattern"
 }
 
+codex_capture_ready_state() {
+  # Return codes:
+  #   0 => ready
+  #   1 => known busy/not-ready
+  #   2 => unknown; caller may try a generic pattern fallback
+  #
+  # Codex's TUI shows rotating placeholder suggestions in the input row, e.g.
+  # `› Explain this codebase`. Those are idle prompts, not user-entered text.
+  # The old generic grep only matched some placeholders (`Run /...`) and missed
+  # others, leaving perfectly usable workers permanently marked not-ready.
+  local text="$1" recent status_area
+  recent="$(printf '%s\n' "$text" | tail -60)"
+  status_area="$(printf '%s\n' "$text" | tail -15)"
+
+  # If the visible Codex status says it is actively working, do not fall through
+  # to broad fallback patterns such as `Context 75%` that also appear while busy.
+  if printf '%s\n' "$status_area" | grep -Eiq '(^|[[:space:]·•*])Working([[:space:](·•]|$)|(^|[[:space:]·•*])(Baking|Brewing|Crunching|Cooking|Thinking|Running)(…|[.][.][.]|[[:space:](]|$)'; then
+    return 1
+  fi
+
+  # Newer Codex builds render a deterministic footer/status row once the TUI is
+  # booted. Treat a non-busy footer as ready regardless of prompt placeholder.
+  if printf '%s\n' "$recent" | grep -Eiq '(^|[[:space:]])(gpt-[0-9][^[:cntrl:]]*|o[0-9][^[:cntrl:]]*)[[:space:]]*[·•][^[:cntrl:]]*[·•]'; then
+    return 0
+  fi
+
+  # Older/current captures commonly include a Ready/Context footer. The busy
+  # guard above prevents false positives while Codex is executing.
+  if printf '%s\n' "$recent" | grep -Eiq '(^|[[:space:]·•])Ready([[:space:]·•]|$)|Context [0-9]+%'; then
+    return 0
+  fi
+
+  # If the Codex banner is visible and an input prompt row exists, even with
+  # placeholder text, the worker is ready for bridge's bracketed paste.
+  if printf '%s\n' "$text" | grep -Eiq 'OpenAI Codex|Codex [(]v' \
+    && printf '%s\n' "$recent" | grep -Eq '^[[:space:]]*›([[:space:]]|$)'; then
+    return 0
+  fi
+
+  return 2
+}
+
+pane_kind_ready_state() {
+  local pane="$1" kind="$2" capture
+  capture="$(pane_capture_last "$pane" 120)"
+  case "$kind" in
+    codex) codex_capture_ready_state "$capture"; return $? ;;
+    *) return 2 ;;
+  esac
+}
+
 wait_pane_ready() {
   local pane="$1" kind="$2" timeout="${3:-}" pattern="${4:-}"
   [ -n "$timeout" ] || timeout="$(kind_ready_timeout "$kind")"
@@ -724,6 +775,13 @@ wait_pane_ready() {
   start="$(date +%s)"
   while true; do
     pane_alive "$pane" || return 1
+    if pane_kind_ready_state "$pane" "$kind"; then
+      sleep 0.25
+      return 0
+    else
+      local kind_state=$?
+      [ "$kind_state" -eq 1 ] && { sleep 1; now="$(date +%s)"; [ $((now - start)) -ge "$timeout" ] && return 1; continue; }
+    fi
     if pane_matches_pattern "$pane" "$pattern"; then
       # Tiny settle time: TUI printed readiness; give it one beat to own stdin.
       sleep 0.25
@@ -973,7 +1031,7 @@ cmd_master() {
 
 cmd_spawn() {
   need_tmux; load_state
-  local name="${1:-}"; [ -n "$name" ] || die "usage: bridge spawn <name> --kind KIND [--resume ID] [--role ROLE] [--cwd DIR] [--cmd CMD] [--no-wait]"
+  local name="${1:-}"; [ -n "$name" ] || die "usage: bridge spawn <name> --kind KIND [--resume ID] [--role ROLE] [--cwd DIR] [--cmd CMD] [--no-wait|--force-ready]"
   shift || true; validate_agent_name "$name"
   agent_exists "$name" && die "agent '$name' already exists"
   [ -n "${BRIDGE_MASTER:-}" ] || die "no master registered. Run bridge master here first."
@@ -987,7 +1045,7 @@ cmd_spawn() {
       --resume) shift; resume_id="${1:-}"; [ -n "$resume_id" ] || die "--resume needs value" ;;
       --session-id) shift; provider_session_id="${1:-}"; [ -n "$provider_session_id" ] || die "--session-id needs value"; provider_session_source="explicit" ;;
       --wait) wait_for_ready=1 ;;
-      --no-wait) wait_for_ready=0 ;;
+      --no-wait|--force-ready) wait_for_ready=0 ;;
       --wait-timeout) shift; ready_timeout="${1:-}"; [ -n "$ready_timeout" ] || die "--wait-timeout needs value" ;;
       --ready-pattern) shift; ready_pattern="${1:-}"; [ -n "$ready_pattern" ] || die "--ready-pattern needs value" ;;
       --group) shift; groups="${groups:+$groups,}${1:-}" ;;
@@ -1032,11 +1090,32 @@ cmd_spawn() {
 
 cmd_send() {
   need_tmux
-  local target="${1:-}"; [ -n "$target" ] || die "usage: bridge send <agent> [message...]"; shift || true
+  local force_ready=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force-ready) force_ready=1; shift ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  local target="${1:-}"; [ -n "$target" ] || die "usage: bridge send [--force-ready] <agent> [message...]"; shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force-ready) force_ready=1; shift ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
   validate_agent_name "$target"; load_state
   local pane; pane="$(agent_pane "$target")"; [ -n "$pane" ] || die "unknown agent '$target'. Known: $BRIDGE_AGENTS"; pane_alive "$pane" || die "tmux pane $pane is not alive"
   if [ "$(agent_ready "$target")" != "1" ]; then
-    wait_agent_ready "$target" "" "" || die "agent '$target' is not ready"
+    if [ "$force_ready" -eq 1 ]; then
+      mark_agent_ready "$target"
+      write_state "$BRIDGE_ROOT" "$BRIDGE_SESSION"
+      log_event "agent_force_ready" "name=$target pane=$pane kind=$(agent_kind "$target") via=send"
+    else
+      wait_agent_ready "$target" "" "" || die "agent '$target' is not ready"
+    fi
   fi
   local tmp msg; tmp="$(mktemp)"
   if [ $# -gt 0 ]; then printf '%s\n' "$*" > "$tmp"; else cat > "$tmp"; fi

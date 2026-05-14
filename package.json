@@ -13,7 +13,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "bash -n bridge && bash -n setup.sh",
+    "test": "bash -n bridge && bash -n setup.sh && bash test/ready-state.sh",
     "pack:check": "npm pack --dry-run",
     "release": "semantic-release",
     "release:dry": "semantic-release --dry-run"

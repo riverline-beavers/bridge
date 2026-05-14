@@ -129,7 +129,7 @@ For orchestration, the master must run inside tmux. Bridge keeps the layout as:
 - Workers stack on the right.
 - Bridge reapplies this layout after every spawn/stop.
 - Bridge also titles tmux pane borders as `name [role/kind]`, e.g. `lead [master/codex]`.
-- `bridge spawn` waits for Codex/Claude workers to look ready before returning, so the first task/bootstrap message does not get pasted during startup. Override with `--no-wait`, or tune with `--wait-timeout` / `--ready-pattern`.
+- `bridge spawn` waits for Codex/Claude workers to look ready before returning, so the first task/bootstrap message does not get pasted during startup. Override with `--no-wait` / `--force-ready`, or tune with `--wait-timeout` / `--ready-pattern`.
 
 ## Skill UX
 
@@ -226,6 +226,7 @@ bridge room status
 bridge capture worker1 --last 300
 bridge wait worker1 --timeout 45
 bridge send worker1 "Task update..."
+bridge send --force-ready worker1 "Task update even if readiness got stuck..."
 bridge broadcast --kind codex "Codex-only instruction..."
 bridge stop worker1
 bridge layout apply
